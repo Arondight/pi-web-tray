@@ -106,7 +106,21 @@ namespace PiWebTray
         private string _serviceWorkingDir;
         private InstallForm _installForm;
 
-        private Phase _phase = Phase.Checking;
+        private Phase _phaseValue = Phase.Checking;
+        // Central choke point for every phase change. The setter records the
+        // transition so the implicit state machine has an audit trail and one place
+        // to grow validation. Call-site reads/writes of _phase are unchanged.
+        private Phase _phase
+        {
+            get { return _phaseValue; }
+            set
+            {
+                Phase previous = _phaseValue;
+                _phaseValue = value;
+                if (previous != value) _phaseTrace.Record(previous, value);
+            }
+        }
+        private readonly PhaseTrace _phaseTrace = new PhaseTrace(64);
         private ProbeResult _probe;
         private bool _firstCheck = true;
         private int _firstCheckRetries;
@@ -195,11 +209,7 @@ namespace PiWebTray
         // The CLI sends its own start signal after releasing the lock, but the
         // update helper still holds it while it launches the replacement tray.
         // Retry instead of dropping that start request (see RetryPendingStartAfterUpdate).
-        private bool _pendingStartAfterUpdate;
-        private bool _pendingStartAfterUpdateOpen;
-        private DateTime _pendingStartAfterUpdateAt = DateTime.MinValue;
-        private DateTime _pendingStartAfterUpdateWarnAt = DateTime.MinValue;
-        private DateTime _pendingStartAfterUpdateDeadline = DateTime.MinValue;
+        private readonly PendingStartAfterUpdate _pendingStartAfterUpdate = new PendingStartAfterUpdate();
         private bool _serviceStoppedByUser;
         private bool _exiting;
         // Set only for the ExitApp call made by the updater after its helper has
@@ -667,6 +677,19 @@ namespace PiWebTray
 
         // ---------------- poll loop ----------------
 
+        // Consistency rules for the current state, evaluated when the poll loop is
+        // idle. Exposed so tests can assert the machine stays consistent.
+        internal List<string> GetInvariantViolations()
+        {
+            return StateInvariants.Check(_modalDepth, _autoRestartAttempts, _phase);
+        }
+
+        // Recent phase transitions (oldest first) for diagnostics and tests.
+        internal string[] PhaseTraceSnapshot()
+        {
+            return _phaseTrace.Snapshot();
+        }
+
         private void BeginModal()
         {
             _modalDepth++;
@@ -694,6 +717,12 @@ namespace PiWebTray
         private void OnTickCore(object sender, EventArgs e)
         {
             if (_exiting) return;
+
+#if DEBUG
+            List<string> invariantViolations = GetInvariantViolations();
+            System.Diagnostics.Debug.Assert(invariantViolations.Count == 0,
+                "Tray state invariants: " + string.Join("; ", invariantViolations.ToArray()));
+#endif
 
             bool openSignal = false;
             bool startSignal = false;

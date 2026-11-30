@@ -293,6 +293,7 @@ namespace PiWebTray
                 new KeyValuePair<string, Action>("DeleteTreeSafeTests", DeleteTreeSafeTests),
                 new KeyValuePair<string, Action>("SafeFileTests", SafeFileTests),
                 new KeyValuePair<string, Action>("LogWriterTests", LogWriterTests),
+                new KeyValuePair<string, Action>("StateMachineTests", StateMachineTests),
                 new KeyValuePair<string, Action>("TrayClickTests", TrayClickTests),
                 new KeyValuePair<string, Action>("UpdateRestartPolicyTests", UpdateRestartPolicyTests),
                 new KeyValuePair<string, Action>("AutoRestartStopIntentTests", AutoRestartStopIntentTests),
@@ -1717,6 +1718,57 @@ namespace PiWebTray
             {
                 try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
             }
+        }
+
+        private static void StateMachineTests()
+        {
+            // PhaseTrace is a bounded, ordered audit trail of phase transitions.
+            PhaseTrace trace = new PhaseTrace(3);
+            Check("empty trace has no entries", trace.Snapshot().Length == 0);
+            trace.Record(Phase.Checking, Phase.Stopped);
+            trace.Record(Phase.Stopped, Phase.Starting);
+            trace.Record(Phase.Starting, Phase.Running);
+            string[] snap = trace.Snapshot();
+            Check("trace records transitions in order",
+                snap.Length == 3 && snap[0] == "Checking -> Stopped" && snap[2] == "Starting -> Running");
+            trace.Record(Phase.Running, Phase.Stopping);
+            snap = trace.Snapshot();
+            Check("trace is bounded to capacity", snap.Length == 3);
+            Check("trace drops the oldest entry",
+                snap[0] == "Stopped -> Starting" && snap[2] == "Running -> Stopping");
+            PhaseTrace tiny = new PhaseTrace(0);
+            tiny.Record(Phase.Checking, Phase.Stopped);
+            tiny.Record(Phase.Stopped, Phase.Running);
+            Check("capacity is clamped to at least one", tiny.Snapshot().Length == 1);
+
+            // StateInvariants: a settled legitimate state is consistent.
+            Check("valid state has no violations",
+                StateInvariants.Check(0, 0, Phase.Running).Count == 0);
+            Check("valid state at the retry cap is consistent",
+                StateInvariants.Check(2, 3, Phase.Stopped).Count == 0);
+            Check("negative modal depth is a violation",
+                StateInvariants.Check(-1, 0, Phase.Running).Count > 0);
+            Check("negative retry count is a violation",
+                StateInvariants.Check(0, -1, Phase.Running).Count > 0);
+            Check("retry count above the cap is a violation",
+                StateInvariants.Check(0, 4, Phase.Running).Count > 0);
+            Check("undefined phase is a violation",
+                StateInvariants.Check(0, 0, (Phase)999).Count > 0);
+
+            // PendingStartAfterUpdate consolidates five fields; Clear resets them all.
+            PendingStartAfterUpdate req = new PendingStartAfterUpdate();
+            Check("new pending start request is inactive",
+                !req.Active && !req.Open && req.At == DateTime.MinValue
+                && req.WarnAt == DateTime.MinValue && req.Deadline == DateTime.MinValue);
+            req.Active = true;
+            req.Open = true;
+            req.At = DateTime.Now;
+            req.WarnAt = DateTime.Now;
+            req.Deadline = DateTime.Now;
+            req.Clear();
+            Check("Clear resets the whole request",
+                !req.Active && !req.Open && req.At == DateTime.MinValue
+                && req.WarnAt == DateTime.MinValue && req.Deadline == DateTime.MinValue);
         }
 
         private static void DeleteTreeSafeTests()

@@ -346,16 +346,16 @@ namespace PiWebTray
             // request and retry once the helper has released the lock.
             if (!_exiting)
             {
-                _pendingStartAfterUpdate = true;
-                _pendingStartAfterUpdateOpen =
-                    _pendingStartAfterUpdateOpen || openBrowser;
-                if (_pendingStartAfterUpdateAt == DateTime.MinValue)
+                _pendingStartAfterUpdate.Active = true;
+                _pendingStartAfterUpdate.Open =
+                    _pendingStartAfterUpdate.Open || openBrowser;
+                if (_pendingStartAfterUpdate.At == DateTime.MinValue)
                 {
-                    _pendingStartAfterUpdateAt = DateTime.Now.AddSeconds(2);
-                    _pendingStartAfterUpdateWarnAt = DateTime.Now.AddSeconds(10);
+                    _pendingStartAfterUpdate.At = DateTime.Now.AddSeconds(2);
+                    _pendingStartAfterUpdate.WarnAt = DateTime.Now.AddSeconds(10);
                 }
-                if (_pendingStartAfterUpdateDeadline == DateTime.MinValue)
-                    _pendingStartAfterUpdateDeadline = DateTime.Now.AddSeconds(60);
+                if (_pendingStartAfterUpdate.Deadline == DateTime.MinValue)
+                    _pendingStartAfterUpdate.Deadline = DateTime.Now.AddSeconds(60);
             }
             // A post-update handoff normally releases the update lock within a few
             // seconds. Do not show an alarming "start is blocked" balloon for that
@@ -367,22 +367,18 @@ namespace PiWebTray
 
         private void ClearPendingStartAfterUpdate()
         {
-            _pendingStartAfterUpdate = false;
-            _pendingStartAfterUpdateOpen = false;
-            _pendingStartAfterUpdateAt = DateTime.MinValue;
-            _pendingStartAfterUpdateWarnAt = DateTime.MinValue;
-            _pendingStartAfterUpdateDeadline = DateTime.MinValue;
+            _pendingStartAfterUpdate.Clear();
         }
 
         private void RetryPendingStartAfterUpdate()
         {
-            if (!_pendingStartAfterUpdate || _exiting) return;
+            if (!_pendingStartAfterUpdate.Active || _exiting) return;
             if (_updateStage == UpdateStage.Applying) return;
-            if (DateTime.Now < _pendingStartAfterUpdateAt) return;
+            if (DateTime.Now < _pendingStartAfterUpdate.At) return;
 
             if (ExternalUpdateBusy())
             {
-                if (DateTime.Now >= _pendingStartAfterUpdateDeadline)
+                if (DateTime.Now >= _pendingStartAfterUpdate.Deadline)
                 {
                     ClearPendingStartAfterUpdate();
                     NotifyWarning(L.T("notify.startBlockedTitle"),
@@ -390,19 +386,19 @@ namespace PiWebTray
                 }
                 else
                 {
-                    if (_pendingStartAfterUpdateWarnAt != DateTime.MinValue
-                        && DateTime.Now >= _pendingStartAfterUpdateWarnAt)
+                    if (_pendingStartAfterUpdate.WarnAt != DateTime.MinValue
+                        && DateTime.Now >= _pendingStartAfterUpdate.WarnAt)
                     {
-                        _pendingStartAfterUpdateWarnAt = DateTime.MinValue;
+                        _pendingStartAfterUpdate.WarnAt = DateTime.MinValue;
                         NotifyWarningOnce("external-update-start", L.T("notify.startBlockedTitle"),
                             L.T("notify.startBlockedBody"));
                     }
-                    _pendingStartAfterUpdateAt = DateTime.Now.AddSeconds(2);
+                    _pendingStartAfterUpdate.At = DateTime.Now.AddSeconds(2);
                 }
                 return;
             }
 
-            bool open = _pendingStartAfterUpdateOpen;
+            bool open = _pendingStartAfterUpdate.Open;
             bool phaseBusy = _phase == Phase.Checking || _phase == Phase.Starting
                 || _phase == Phase.Stopping || _phase == Phase.Installing;
             if (phaseBusy)
@@ -410,7 +406,7 @@ namespace PiWebTray
                 // A service action owns the state now. Its normal completion path
                 // will either start the service or leave a stable phase where this
                 // retry can run next time.
-                _pendingStartAfterUpdateAt = DateTime.Now.AddSeconds(2);
+                _pendingStartAfterUpdate.At = DateTime.Now.AddSeconds(2);
                 return;
             }
 
