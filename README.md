@@ -184,6 +184,8 @@ Normal use is through the tray (double-click the executable); the command line i
 
 Unknown arguments return exit code 2.
 
+The application also accepts internal flags (`--restart`, `--apply-update`, `--log-host`, `--log-host-check`) used by its own restart, update and log handoff. They are implementation details, not part of the supported command line; do not invoke them manually.
+
 `--install` stops a running service before npm runs and restarts it only when a tray is running. Without a tray the service remains stopped. If the tray is in administrator mode, run `--install` from an administrator-mode console as well.
 
 ## Build from source

@@ -29,10 +29,24 @@ namespace PiWebTray
     [TestClass]
     public sealed class PureLogicTests
     {
-        [TestMethod]
-        public void AllPureLogicChecksPass()
+        // One MSTest case per SelfTest group so a failure is attributed to the
+        // group that caused it and can be re-run alone. The rows execute
+        // sequentially in the same fixed order as the historical aggregate run,
+        // so the process-wide state transitions between groups are unchanged.
+        public static IEnumerable<object[]> PureLogicGroups()
         {
-            Assert.AreEqual(0, SelfTest.Run(), "Pure-logic checks failed. See test output.");
+            foreach (string name in SelfTest.GroupNames())
+                yield return new object[] { name };
+        }
+
+        [DataTestMethod]
+        [DynamicData(nameof(PureLogicGroups), DynamicDataSourceType.Method)]
+        public void PureLogicGroup(string name)
+        {
+            int failed = SelfTest.RunGroup(name);
+            Assert.AreEqual(0, failed,
+                "Pure-logic group '" + name + "' failed. See test output."
+                + Environment.NewLine + SelfTest.FailureSummary());
         }
 
         [TestMethod]
@@ -243,89 +257,125 @@ namespace PiWebTray
         private static extern bool CreateHardLinkW(string newFileName,
             string existingFileName, IntPtr securityAttributes);
 
-        internal static int Run()
+        // The groups run in this fixed order, matching the historical single
+        // aggregate run so results stay comparable. Each group is self-contained
+        // (it restores environment variables and sets any language it needs), so
+        // the suite does not rely on this order; it is kept only for consistency.
+        private static KeyValuePair<string, Action>[] Groups()
+        {
+            return new KeyValuePair<string, Action>[]
+            {
+                new KeyValuePair<string, Action>("VersionCompareTests", VersionCompareTests),
+                new KeyValuePair<string, Action>("VersionParseTests", VersionParseTests),
+                new KeyValuePair<string, Action>("ClipTests", ClipTests),
+                new KeyValuePair<string, Action>("PathSplitTests", PathSplitTests),
+                new KeyValuePair<string, Action>("ConfigSafetyTests", ConfigSafetyTests),
+                new KeyValuePair<string, Action>("EnvironmentHardeningTests", EnvironmentHardeningTests),
+                new KeyValuePair<string, Action>("PendingInstallTests", PendingInstallTests),
+                new KeyValuePair<string, Action>("InstallerProgressTests", InstallerProgressTests),
+                new KeyValuePair<string, Action>("ProxySettingsTests", ProxySettingsTests),
+                new KeyValuePair<string, Action>("ProxyConnectionTests", ProxyConnectionTests),
+                new KeyValuePair<string, Action>("SocksBridgeTests", SocksBridgeTests),
+                new KeyValuePair<string, Action>("ProxyResetTests", ProxyResetTests),
+                new KeyValuePair<string, Action>("NodeDownloadTests", NodeDownloadTests),
+                new KeyValuePair<string, Action>("NodePresenceTests", NodePresenceTests),
+                new KeyValuePair<string, Action>("NodePresenceStateTests", NodePresenceStateTests),
+                new KeyValuePair<string, Action>("QuoteTests", QuoteTests),
+                new KeyValuePair<string, Action>("IniReadTests", IniReadTests),
+                new KeyValuePair<string, Action>("InstanceSuffixTests", InstanceSuffixTests),
+                new KeyValuePair<string, Action>("InstanceHomeIsolationTests", InstanceHomeIsolationTests),
+                new KeyValuePair<string, Action>("OperationLockTests", OperationLockTests),
+                new KeyValuePair<string, Action>("SignalTests", SignalTests),
+                new KeyValuePair<string, Action>("AutostartPathTests", AutostartPathTests),
+                new KeyValuePair<string, Action>("AutostartAclTests", AutostartAclTests),
+                new KeyValuePair<string, Action>("AutostartTaskXmlTests", AutostartTaskXmlTests),
+                new KeyValuePair<string, Action>("PathSafetyHardLinkTests", PathSafetyHardLinkTests),
+                new KeyValuePair<string, Action>("DeleteTreeSafeTests", DeleteTreeSafeTests),
+                new KeyValuePair<string, Action>("TrayClickTests", TrayClickTests),
+                new KeyValuePair<string, Action>("UpdateRestartPolicyTests", UpdateRestartPolicyTests),
+                new KeyValuePair<string, Action>("AutoRestartStopIntentTests", AutoRestartStopIntentTests),
+                new KeyValuePair<string, Action>("ConfiguredValuesTests", ConfiguredValuesTests),
+                new KeyValuePair<string, Action>("NpmWorkingDirectoryTests", NpmWorkingDirectoryTests),
+                new KeyValuePair<string, Action>("FirewallRuleTests", FirewallRuleTests),
+                new KeyValuePair<string, Action>("LocalizationTests", LocalizationTests),
+                new KeyValuePair<string, Action>("IconEncodingTests", IconEncodingTests),
+                new KeyValuePair<string, Action>("InstallArgumentsTests", InstallArgumentsTests),
+                new KeyValuePair<string, Action>("SafeTagTests", SafeTagTests),
+                new KeyValuePair<string, Action>("UpdateTests", UpdateTests),
+                new KeyValuePair<string, Action>("InstallServiceStopTests", InstallServiceStopTests),
+                new KeyValuePair<string, Action>("RestartArgumentsTests", RestartArgumentsTests),
+                new KeyValuePair<string, Action>("UnexpectedStopTests", UnexpectedStopTests),
+                new KeyValuePair<string, Action>("StartSuppressionTests", StartSuppressionTests),
+                new KeyValuePair<string, Action>("PortChangeTests", PortChangeTests),
+                new KeyValuePair<string, Action>("ServiceRestoreTests", ServiceRestoreTests),
+                new KeyValuePair<string, Action>("UpdateCancellationTests", UpdateCancellationTests),
+                new KeyValuePair<string, Action>("UpdateCopyTests", UpdateCopyTests),
+                new KeyValuePair<string, Action>("UpdateManifestHardlinkTests", UpdateManifestHardlinkTests),
+                new KeyValuePair<string, Action>("UpdateCleanupTests", UpdateCleanupTests),
+                new KeyValuePair<string, Action>("WriteDiagTests", WriteDiagTests),
+                new KeyValuePair<string, Action>("UpdateRollbackTests", UpdateRollbackTests),
+                new KeyValuePair<string, Action>("UpdateLayoutTransitionTests", UpdateLayoutTransitionTests),
+                new KeyValuePair<string, Action>("UpdateSnapshotMoveTests", UpdateSnapshotMoveTests),
+                new KeyValuePair<string, Action>("UpdateRunningExecutableTests", UpdateRunningExecutableTests),
+                new KeyValuePair<string, Action>("UpdateTargetTests", UpdateTargetTests),
+                new KeyValuePair<string, Action>("StaleBackupTests", StaleBackupTests),
+                new KeyValuePair<string, Action>("UpdateBackupHandoffTests", UpdateBackupHandoffTests),
+                new KeyValuePair<string, Action>("UpdateBackupSiblingHandoffTests", UpdateBackupSiblingHandoffTests),
+                new KeyValuePair<string, Action>("PendingOwnerActionTests", PendingOwnerActionTests),
+                new KeyValuePair<string, Action>("LogHostTests", LogHostTests),
+                new KeyValuePair<string, Action>("UnsafeLogFallbackTests", UnsafeLogFallbackTests),
+                new KeyValuePair<string, Action>("LogViewTests", LogViewTests),
+                new KeyValuePair<string, Action>("ServiceProbeTests", ServiceProbeTests),
+                new KeyValuePair<string, Action>("UpdaterRestartMutexTests", UpdaterRestartMutexTests),
+                new KeyValuePair<string, Action>("StateFileTests", StateFileTests),
+                new KeyValuePair<string, Action>("HttpProbeTestsSkip", HttpProbeTestsSkip),
+                new KeyValuePair<string, Action>("UpdaterExtractTests", UpdaterExtractTests),
+                new KeyValuePair<string, Action>("UpdaterTrustTests", UpdaterTrustTests),
+                new KeyValuePair<string, Action>("RestartEnvironmentSafetyTests", RestartEnvironmentSafetyTests),
+                new KeyValuePair<string, Action>("UpdaterSourceIdentityTests", UpdaterSourceIdentityTests),
+                new KeyValuePair<string, Action>("ConfigDefaultTests", ConfigDefaultTests)
+            };
+        }
+
+        internal static string[] GroupNames()
+        {
+            KeyValuePair<string, Action>[] groups = Groups();
+            string[] names = new string[groups.Length];
+            for (int i = 0; i < groups.Length; i++) names[i] = groups[i].Key;
+            return names;
+        }
+
+        internal static string FailureSummary()
+        {
+            return string.Join(Environment.NewLine, Failures.ToArray());
+        }
+
+        // Run one group with fresh counters. The group order in Groups() is the
+        // execution order of the data-driven tests, matching the old aggregate.
+        internal static int RunGroup(string name)
         {
             _passed = 0;
             Failures.Clear();
 
-            VersionCompareTests();
-            VersionParseTests();
-            ClipTests();
-            PathSplitTests();
-            ConfigSafetyTests();
-            EnvironmentHardeningTests();
-            PendingInstallTests();
-            InstallerProgressTests();
-            ProxySettingsTests();
-            ProxyConnectionTests();
-            SocksBridgeTests();
-            ProxyResetTests();
-            NodeDownloadTests();
-            NodePresenceTests();
-            NodePresenceStateTests();
-            QuoteTests();
-            IniReadTests();
-            InstanceSuffixTests();
-            InstanceHomeIsolationTests();
-            OperationLockTests();
-            SignalTests();
-            AutostartPathTests();
-            AutostartAclTests();
-            AutostartTaskXmlTests();
-            PathSafetyHardLinkTests();
-            DeleteTreeSafeTests();
-            TrayClickTests();
-            UpdateRestartPolicyTests();
-            AutoRestartStopIntentTests();
-            ConfiguredValuesTests();
-            NpmWorkingDirectoryTests();
-            FirewallRuleTests();
-            LocalizationTests();
-            IconEncodingTests();
-            InstallArgumentsTests();
-            SafeTagTests();
-            UpdateTests();
-            InstallServiceStopTests();
-            RestartArgumentsTests();
-            UnexpectedStopTests();
-            StartSuppressionTests();
-            PortChangeTests();
-            ServiceRestoreTests();
-            UpdateCancellationTests();
-            UpdateCopyTests();
-            UpdateManifestHardlinkTests();
-            UpdateCleanupTests();
-            WriteDiagTests();
-            UpdateRollbackTests();
-            UpdateLayoutTransitionTests();
-            UpdateSnapshotMoveTests();
-            UpdateRunningExecutableTests();
-            UpdateTargetTests();
-            StaleBackupTests();
-            UpdateBackupHandoffTests();
-            UpdateBackupSiblingHandoffTests();
-            PendingOwnerActionTests();
-            LogHostTests();
-            UnsafeLogFallbackTests();
-            LogViewTests();
-            ServiceProbeTests();
-            UpdaterRestartMutexTests();
-            StateFileTests();
-            HttpProbeTestsSkip();
-            UpdaterExtractTests();
-            UpdaterTrustTests();
-            RestartEnvironmentSafetyTests();
-            UpdaterSourceIdentityTests();
-            ConfigDefaultTests();
+            bool found = false;
+            foreach (KeyValuePair<string, Action> group in Groups())
+            {
+                if (!string.Equals(group.Key, name, StringComparison.Ordinal)) continue;
+                found = true;
+                group.Value();
+                break;
+            }
+            if (!found) Failures.Add("unknown test group: " + name);
 
             Console.WriteLine();
             if (Failures.Count == 0)
             {
-                Console.WriteLine("[ok] " + _passed + " checks passed");
+                Console.WriteLine("[ok] " + name + ": " + _passed + " checks passed");
                 return 0;
             }
 
-            Console.WriteLine("[failed] " + Failures.Count + " of " + (_passed + Failures.Count) + " checks failed:");
+            Console.WriteLine("[failed] " + name + ": " + Failures.Count + " of "
+                + (_passed + Failures.Count) + " checks failed:");
             foreach (string failure in Failures) Console.WriteLine("  - " + failure);
             return 1;
         }

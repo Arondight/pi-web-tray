@@ -72,7 +72,8 @@ namespace PiWebTray
 
             // --dry-run is an install modifier. Check it before dispatching any
             // other command so "--stop --dry-run" is rejected instead of silently
-            // ignoring the modifier.
+            // ignoring the modifier. This single check covers every dispatch path
+            // below; none of them needs to repeat it.
             if (Has(args, "--dry-run") && !Has(args, "--install"))
             {
                 Config.Load(false);
@@ -179,12 +180,6 @@ namespace PiWebTray
             {
                 ConsoleHost.TryAttach();
                 ConsoleHost.WriteError(L.T("prog.unknownArg", unknown));
-                return 2;
-            }
-            if (Has(args, "--dry-run") && !Has(args, "--install"))
-            {
-                ConsoleHost.TryAttach();
-                ConsoleHost.WriteError(L.T("prog.dryRunOnly"));
                 return 2;
             }
 
