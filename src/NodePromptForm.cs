@@ -6,7 +6,6 @@
 // instead of a native MessageBox.
 
 using System;
-using System.Collections.Generic;
 using System.Drawing;
 using System.Windows.Forms;
 
@@ -18,7 +17,7 @@ namespace PiWebTray
         private Font _headingFont;
         private readonly TableLayoutPanel _root;
         private readonly FlowLayoutPanel _content;
-        private readonly TableLayoutPanel _buttons;
+        private readonly FlowLayoutPanel _buttons;
         private Control _initialFocus;
 
         internal NodePromptForm(string title, string body, bool canDownload)
@@ -74,12 +73,15 @@ namespace PiWebTray
             content.Controls.Add(heading);
             content.Controls.Add(message);
 
-            TableLayoutPanel buttons = new TableLayoutPanel();
+            FlowLayoutPanel buttons = new FlowLayoutPanel();
             buttons.Dock = DockStyle.Fill;
+            buttons.FlowDirection = FlowDirection.RightToLeft;
             buttons.AutoSize = true;
-            buttons.AutoSizeMode = AutoSizeMode.GrowAndShrink;
-            buttons.RowCount = 1;
-            buttons.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            // Match the other tray dialogs: compact auto-sized buttons aligned to
+            // the bottom-right rather than full-width bars. Wrapping (instead of
+            // clipping) keeps every button visible if a high-DPI Windows 7 layout
+            // makes the row wider than the dialog.
+            buttons.WrapContents = true;
             _buttons = buttons;
 
             Button exit = CreateButton(closeText);
@@ -111,25 +113,12 @@ namespace PiWebTray
                 _initialFocus = keep != null ? keep : exit;
             }
 
-            // A RightToLeft FlowLayoutPanel clipped the leftmost button when
-            // Windows 7 used 200% DPI. A fixed-column table keeps every button
-            // visible and avoids the oversized AutoSize widths at high DPI.
-            List<Button> order = new List<Button>();
-            if (download != null) order.Add(download);
-            if (keep != null) order.Add(keep);
-            order.Add(exit);
-
-            buttons.ColumnCount = order.Count;
-            for (int i = 0; i < order.Count; i++)
-            {
-                float percent;
-                if (order.Count == 3) percent = i == 0 ? 32f : (i == 1 ? 45f : 23f);
-                else if (order.Count == 2) percent = i == 0 ? 60f : 40f;
-                else percent = 100f;
-                buttons.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, percent));
-            }
-            for (int i = 0; i < order.Count; i++)
-                buttons.Controls.Add(order[i], i, 0);
+            // RightToLeft flow: the first control added is rightmost. Keep Exit
+            // rightmost (the close action), then Keep running, then Download, so
+            // the visual order matches the other dialogs (actions left, close right).
+            buttons.Controls.Add(exit);
+            if (keep != null) buttons.Controls.Add(keep);
+            if (download != null) buttons.Controls.Add(download);
             // Esc should dismiss the prompt without exiting the tray. When a
             // "continue" action exists, make it the cancel button; the explicit
             // Exit button remains the only way to shut the tray down.
@@ -194,10 +183,9 @@ namespace PiWebTray
         {
             Button button = new Button();
             button.Text = text;
-            // Fixed columns and Dock=Fill do the sizing. AutoSize made button
-            // widths grow inconsistently at 200% DPI on Windows 7.
-            button.AutoSize = false;
-            button.Dock = DockStyle.Fill;
+            // Compact auto-sized buttons like the other tray dialogs; the flow
+            // panel aligns them to the bottom-right.
+            button.AutoSize = true;
             button.MinimumSize = new Size(88, 0);
             return button;
         }
