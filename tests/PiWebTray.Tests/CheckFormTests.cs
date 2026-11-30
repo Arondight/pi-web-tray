@@ -162,6 +162,36 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void NodePromptButtonsAreCompactAndBottomRight()
+        {
+            // Regression guard: the Node prompt once stretched its buttons into
+            // full-width bars. Every dialog must use compact auto-sized buttons
+            // aligned to the bottom-right like About/Settings.
+            using (NodePromptForm form = new NodePromptForm("Node.js required", "Body", true))
+            {
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+                FieldInfo buttonsField = typeof(NodePromptForm).GetField("_buttons", flags);
+                Assert.IsNotNull(buttonsField, "The button panel field must exist.");
+                FlowLayoutPanel buttons = buttonsField.GetValue(form) as FlowLayoutPanel;
+                Assert.IsNotNull(buttons, "Node prompt buttons must use a flow panel like the other dialogs.");
+                Assert.AreEqual(FlowDirection.RightToLeft, buttons.FlowDirection,
+                    "Buttons align to the bottom-right like the other dialogs.");
+
+                List<Button> all = FindControls<Button>(form);
+                Assert.AreEqual(3, all.Count);
+                foreach (Button button in all)
+                {
+                    Assert.IsTrue(button.AutoSize, "Buttons must be compact (auto-sized), not full-width bars.");
+                    Assert.AreEqual(DockStyle.None, button.Dock, "Buttons must not stretch to fill the row.");
+                }
+
+                // Exit is the close action and stays rightmost (first in a RightToLeft flow).
+                Assert.AreEqual(L.T("node.exit"), buttons.Controls[0].Text,
+                    "The exit/close action stays rightmost.");
+            }
+        }
+
+        [TestMethod]
         public void AdminAutostartWarningFormHasRepairAndCloseButtons()
         {
             using (AdminAutostartWarningForm form = new AdminAutostartWarningForm(

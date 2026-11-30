@@ -291,6 +291,8 @@ namespace PiWebTray
                 new KeyValuePair<string, Action>("AutostartTaskXmlTests", AutostartTaskXmlTests),
                 new KeyValuePair<string, Action>("PathSafetyHardLinkTests", PathSafetyHardLinkTests),
                 new KeyValuePair<string, Action>("DeleteTreeSafeTests", DeleteTreeSafeTests),
+                new KeyValuePair<string, Action>("SafeFileTests", SafeFileTests),
+                new KeyValuePair<string, Action>("LogWriterTests", LogWriterTests),
                 new KeyValuePair<string, Action>("TrayClickTests", TrayClickTests),
                 new KeyValuePair<string, Action>("UpdateRestartPolicyTests", UpdateRestartPolicyTests),
                 new KeyValuePair<string, Action>("AutoRestartStopIntentTests", AutoRestartStopIntentTests),
@@ -1597,6 +1599,123 @@ namespace PiWebTray
             catch (Exception)
             {
                 return false;
+            }
+        }
+
+        // Verified file I/O must refuse hard links and reparse points so an elevated
+        // reader/writer cannot be redirected to a protected file through a planted name.
+        private static void SafeFileTests()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-safefile-" + Guid.NewGuid().ToString("N"));
+            string target = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-safefile-t-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(root);
+                Directory.CreateDirectory(target);
+                string file = Path.Combine(root, "data.txt");
+
+                Check("WriteVerifiedText creates a new file",
+                    SafeFile.WriteVerifiedText(file, "hello\r\nworld", true));
+                Check("ReadVerifiedText round-trips content",
+                    SafeFile.ReadVerifiedText(file) == "hello\r\nworld");
+                string[] lines = SafeFile.ReadVerifiedLines(file);
+                Check("ReadVerifiedLines splits lines",
+                    lines != null && lines.Length == 2 && lines[0] == "hello" && lines[1] == "world");
+                Check("ReadVerifiedText returns null for a missing file",
+                    SafeFile.ReadVerifiedText(Path.Combine(root, "missing.txt")) == null);
+                Check("ReadVerifiedLines returns null for a missing file",
+                    SafeFile.ReadVerifiedLines(Path.Combine(root, "missing.txt")) == null);
+
+                string bin = Path.Combine(root, "data.bin");
+                byte[] bytes = new byte[] { 1, 2, 3, 250, 255 };
+                Check("WriteVerifiedBytes creates a new file", SafeFile.WriteVerifiedBytes(bin, bytes));
+                byte[] read = File.ReadAllBytes(bin);
+                bool same = read.Length == bytes.Length;
+                for (int i = 0; same && i < bytes.Length; i++) same = read[i] == bytes[i];
+                Check("WriteVerifiedBytes round-trips bytes", same);
+
+                string link = Path.Combine(root, "link.txt");
+                if (CreateHardLinkW(link, file, IntPtr.Zero))
+                {
+                    Check("ReadVerifiedText refuses a hard link", SafeFile.ReadVerifiedText(link) == null);
+                    Check("ReadVerifiedLines refuses a hard link", SafeFile.ReadVerifiedLines(link) == null);
+                }
+                else
+                {
+                    Console.WriteLine("[skip] hard links unavailable for SafeFile test");
+                }
+
+                string jdir = Path.Combine(root, "junction");
+                File.WriteAllText(Path.Combine(target, "secret.txt"), "protected");
+                if (CreateJunction(jdir, target))
+                {
+                    Check("ReadVerifiedText refuses a reparse-point path",
+                        SafeFile.ReadVerifiedText(Path.Combine(jdir, "secret.txt")) == null);
+                    Check("WriteVerifiedText refuses a reparse-point path",
+                        !SafeFile.WriteVerifiedText(Path.Combine(jdir, "new.txt"), "x", false));
+                    try { Directory.Delete(jdir, false); } catch (Exception) { }
+                }
+                else
+                {
+                    Console.WriteLine("[skip] junctions unavailable for SafeFile test");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) PathSafety.DeleteTreeSafe(root); } catch (Exception) { }
+                try { if (Directory.Exists(target)) Directory.Delete(target, true); } catch (Exception) { }
+            }
+        }
+
+        private static void LogWriterTests()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-logwriter-" + Guid.NewGuid().ToString("N"));
+            try
+            {
+                Directory.CreateDirectory(root);
+                string line = LogWriter.FormatLine("token=supersecret");
+                Check("FormatLine redacts secrets",
+                    line.IndexOf("supersecret", StringComparison.Ordinal) < 0
+                    && line.IndexOf("***", StringComparison.Ordinal) >= 0);
+                Check("FormatLine prefixes a timestamp",
+                    System.Text.RegularExpressions.Regex.IsMatch(line,
+                        @"^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2} "));
+                Check("FormatLine tolerates null", LogWriter.FormatLine(null) != null);
+
+                string path = Path.Combine(root, "server.log");
+                LogWriter.Append(path, "first line");
+                Check("Append writes a timestamped line",
+                    File.Exists(path)
+                    && File.ReadAllText(path).IndexOf("first line", StringComparison.Ordinal) >= 0);
+
+                // A file already over the limit is moved aside on the next append.
+                string big = Path.Combine(root, "big.log");
+                File.WriteAllBytes(big, new byte[LogWriter.MaxBytes + 1]);
+                LogWriter.AppendRaw(big, "after-rotation");
+                Check("AppendRaw rotates a file over the size limit", File.Exists(big + ".1"));
+                Check("AppendRaw writes the new line after rotation",
+                    File.ReadAllText(big).IndexOf("after-rotation", StringComparison.Ordinal) >= 0);
+
+                string target = Path.Combine(root, "target.log");
+                File.WriteAllText(target, "original");
+                string link = Path.Combine(root, "link.log");
+                if (CreateHardLinkW(link, target, IntPtr.Zero))
+                {
+                    LogWriter.AppendRaw(link, "should-not-appear");
+                    Check("AppendRaw refuses a hard link",
+                        File.ReadAllText(target).IndexOf("should-not-appear", StringComparison.Ordinal) < 0);
+                }
+                else
+                {
+                    Console.WriteLine("[skip] hard links unavailable for LogWriter test");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
             }
         }
 
