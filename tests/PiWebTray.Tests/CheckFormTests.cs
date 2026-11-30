@@ -251,6 +251,32 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void SettingsRestoreDefaultResetsInstallTag()
+        {
+            Config config = new Config();
+            config.Port = 30141;
+            config.InstallTag = "0.1.0";
+            config.ConfiguredInstallTag = "0.1.0";
+            using (SettingsForm form = new SettingsForm(config))
+            {
+                Button reset = FindControls<Button>(form).Find(
+                    delegate (Button b) { return b.Text == L.T("settings.restoreDefault"); });
+                Assert.IsNotNull(reset, "Settings must offer a restore-default button for the service version.");
+                // Consistent with the Browse/Test buttons: compact auto-sized, not stretched.
+                Assert.IsTrue(reset.AutoSize, "The restore button must be auto-sized like Browse/Test.");
+                Assert.AreEqual(DockStyle.None, reset.Dock, "The restore button must not stretch full-width.");
+                TextBox tag = (TextBox)typeof(SettingsForm).GetField("_installTag",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                Assert.AreEqual("0.1.0", tag.Text);
+                // Raise Click directly (like RaiseFormClosing): PerformClick is a no-op
+                // on a control whose form has not been shown.
+                typeof(Button).GetMethod("OnClick", BindingFlags.Instance | BindingFlags.NonPublic)
+                    .Invoke(reset, new object[] { EventArgs.Empty });
+                Assert.AreEqual("latest", tag.Text, "Restore default must set the service version to latest.");
+            }
+        }
+
+        [TestMethod]
         public void SettingsFormDisablesShellBrowsersWhenElevated()
         {
             Config config = new Config();

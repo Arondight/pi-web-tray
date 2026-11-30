@@ -155,7 +155,28 @@ namespace PiWebTray
             _installTag.Text = string.IsNullOrEmpty(config.ConfiguredInstallTag)
                 ? (string.IsNullOrEmpty(config.InstallTag) ? "latest" : config.InstallTag)
                 : config.ConfiguredInstallTag;
-            AddRow(root, 6, L.T("settings.installTag"), _installTag);
+            Button resetTag = new Button();
+            resetTag.Text = L.T("settings.restoreDefault");
+            resetTag.AutoSize = true;
+            resetTag.MinimumSize = new Size(88, 0);
+            resetTag.Click += delegate { _installTag.Text = "latest"; };
+            TableLayoutPanel tagLine = new TableLayoutPanel();
+            tagLine.Dock = DockStyle.Fill;
+            tagLine.AutoSize = true;
+            tagLine.AutoSizeMode = AutoSizeMode.GrowAndShrink;
+            tagLine.ColumnCount = 2;
+            tagLine.RowCount = 1;
+            tagLine.RowStyles.Add(new RowStyle(SizeType.AutoSize));
+            tagLine.ColumnStyles.Add(new ColumnStyle(SizeType.Percent, 100f));
+            tagLine.ColumnStyles.Add(new ColumnStyle(SizeType.AutoSize));
+            _installTag.Anchor = AnchorStyles.Left | AnchorStyles.Right;
+            _installTag.Margin = new Padding(0, 0, 6, 0);
+            resetTag.Anchor = AnchorStyles.Left;
+            // Same gap as the Browse/Test buttons so the input fields align.
+            resetTag.Margin = new Padding(6, 0, 0, 0);
+            tagLine.Controls.Add(_installTag, 0, 0);
+            tagLine.Controls.Add(resetTag, 1, 0);
+            AddRow(root, 6, L.T("settings.installTag"), tagLine);
 
             _npmRegistry = new TextBox();
             _npmRegistry.Text = string.IsNullOrEmpty(config.ConfiguredNpmRegistry)
