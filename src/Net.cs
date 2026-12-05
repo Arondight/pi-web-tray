@@ -67,14 +67,16 @@ namespace PiWebTray
 
         internal static bool WaitPortClosed(int port, int timeoutMs)
         {
-            int waited = 0;
-            while (waited < timeoutMs)
+            // Count wall-clock time, not only the sleep intervals: a probe can
+            // itself take up to its connect timeout, and ignoring that let the
+            // real wait run far past the nominal budget on slow systems.
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (true)
             {
                 if (!IsPortOpen(port, 200)) return true;
+                if (DateTime.UtcNow >= deadline) return false;
                 Thread.Sleep(150);
-                waited += 150;
             }
-            return false;
         }
 
         internal static string LocalIPv4Address()
@@ -209,14 +211,15 @@ namespace PiWebTray
 
         internal static bool WaitPortOpen(int port, int timeoutMs)
         {
-            int waited = 0;
-            while (waited < timeoutMs)
+            // Wall-clock deadline for the same reason as WaitPortClosed: probe
+            // time must count against the budget, not just the sleep intervals.
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (true)
             {
                 if (IsPortOpen(port, 200)) return true;
+                if (DateTime.UtcNow >= deadline) return false;
                 Thread.Sleep(150);
-                waited += 150;
             }
-            return false;
         }
 
         // An open port does not mean Next.js answers yet; used after install to confirm the service works

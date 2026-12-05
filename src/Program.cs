@@ -360,7 +360,10 @@ namespace PiWebTray
                 // fail to kill it from this shell; verify the port actually closed so the
                 // exit code reflects reality instead of the signal delivery.
                 if (!SendSignal(Instance.StopSignalName)) return 1;
-                if (!Net.WaitPortClosed(servicePort, 30000)) return 1;
+                // Worst case: owner probe (~5 s) + the tray's 20 s stop deadline
+                // + a fresh escalation probe and taskkill. 45 s keeps margin over
+                // that path now that the wait counts wall-clock time.
+                if (!Net.WaitPortClosed(servicePort, 45000)) return 1;
                 // A closed port does not mean the tray's `pi-web stop` child has
                 // released the package directory. Wait so `--stop && --install` does
                 // not start npm too early.
@@ -1103,7 +1106,9 @@ namespace PiWebTray
             {
                 // The stop signal was sent above. The tray owns the process tree and
                 // keeps the service down (auto-restart only covers unexpected stops).
-                if (!Net.WaitPortClosed(port, 30000))
+                // 45 s covers the tray's worst-case stop path (owner probe + 20 s
+                // stop deadline + escalation probe and taskkill) with margin.
+                if (!Net.WaitPortClosed(port, 45000))
                 {
                     ConsoleHost.WriteError(L.T("notify.stopFailedBody", port));
                     return false;

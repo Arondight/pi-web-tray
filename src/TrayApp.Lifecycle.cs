@@ -156,13 +156,14 @@ namespace PiWebTray
                         // directly; otherwise the update helper could restart a new tray
                         // while the old pi-web still owns the port.
                         ContinueStopServer(owner);
-                        // Wait until it is really stopped, keeping the message loop alive meanwhile
-                        int waited = 0;
-                        while (waited < 8000 && Net.IsPortOpen(_port, 200))
+                        // Wait until it is really stopped, keeping the message loop alive
+                        // meanwhile. Use a wall-clock deadline: the probe itself takes time,
+                        // so counting only the sleep intervals could double the 8 s budget.
+                        DateTime stopWaitDeadline = DateTime.UtcNow.AddMilliseconds(8000);
+                        while (Net.IsPortOpen(_port, 200) && DateTime.UtcNow < stopWaitDeadline)
                         {
                             Thread.Sleep(120);
                             Application.DoEvents();
-                            waited += 120;
                         }
                         if (Net.IsPortOpen(_port, 200))
                         {

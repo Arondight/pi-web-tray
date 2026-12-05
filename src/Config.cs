@@ -226,6 +226,10 @@ namespace PiWebTray
             }
             catch (Exception)
             {
+                // A parse that aborted halfway leaves partial settings behind.
+                // Surface it like a failed read instead of silently trusting
+                // whatever keys happened to be parsed before the error.
+                config.IniReadFailed = true;
             }
 
             // Resolve the language again: env var > ini value > system default
@@ -330,7 +334,6 @@ namespace PiWebTray
             {
                 char quote = value[0];
                 StringBuilder quoted = new StringBuilder();
-                bool closed = false;
                 for (int i = 1; i < value.Length; i++)
                 {
                     char c = value[i];
@@ -345,12 +348,15 @@ namespace PiWebTray
                             i++;
                             continue;
                         }
-                        closed = true;
                         break;
                     }
                     quoted.Append(c);
                 }
-                if (closed) value = quoted.ToString();
+                // An unterminated quote (a hand-edited line missing its closing
+                // quote) still yields the text after the opening quote. Keeping
+                // the raw value would embed the quote character in paths/URLs
+                // and silently invalidate them.
+                value = quoted.ToString();
                 return true;
             }
 

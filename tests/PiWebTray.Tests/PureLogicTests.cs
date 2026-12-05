@@ -336,7 +336,8 @@ namespace PiWebTray
                 new KeyValuePair<string, Action>("UpdaterTrustTests", UpdaterTrustTests),
                 new KeyValuePair<string, Action>("RestartEnvironmentSafetyTests", RestartEnvironmentSafetyTests),
                 new KeyValuePair<string, Action>("UpdaterSourceIdentityTests", UpdaterSourceIdentityTests),
-                new KeyValuePair<string, Action>("ConfigDefaultTests", ConfigDefaultTests)
+                new KeyValuePair<string, Action>("ConfigDefaultTests", ConfigDefaultTests),
+                new KeyValuePair<string, Action>("PortWaitTests", PortWaitTests)
             };
         }
 
@@ -399,6 +400,39 @@ namespace PiWebTray
         }
 
         // ---------------- tests ----------------
+
+        private static void PortWaitTests()
+        {
+            // Functional checks on a real loopback listener plus a wall-clock
+            // budget guard: the wait helpers must count probe time against the
+            // timeout, not only their sleep intervals.
+            TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+            listener.Start();
+            int port = ((IPEndPoint)listener.LocalEndpoint).Port;
+            try
+            {
+                Stopwatch watch = Stopwatch.StartNew();
+                Check("WaitPortOpen sees a live listener", Net.WaitPortOpen(port, 5000));
+                Check("WaitPortOpen returns promptly", watch.ElapsedMilliseconds < 3000);
+
+                watch = Stopwatch.StartNew();
+                Check("WaitPortClosed gives up on an open port", !Net.WaitPortClosed(port, 400));
+                Check("WaitPortClosed honors the wall-clock budget", watch.ElapsedMilliseconds < 3000);
+
+                listener.Stop();
+                watch = Stopwatch.StartNew();
+                Check("WaitPortClosed sees the closed port", Net.WaitPortClosed(port, 5000));
+                Check("WaitPortClosed returns promptly", watch.ElapsedMilliseconds < 3000);
+
+                watch = Stopwatch.StartNew();
+                Check("WaitPortOpen gives up on a closed port", !Net.WaitPortOpen(port, 400));
+                Check("WaitPortOpen honors the wall-clock budget", watch.ElapsedMilliseconds < 3000);
+            }
+            finally
+            {
+                try { listener.Stop(); } catch (Exception) { }
+            }
+        }
 
         private static void VersionCompareTests()
         {
@@ -1100,6 +1134,18 @@ namespace PiWebTray
                             ? parsedValue : "parse-failed");
                     CheckEqual("ini doubled quote parses", "a\"b;c",
                         Config.TryParseLine("Proxy=\"a\"\"b;c\"", out parsedKey, out parsedValue)
+                            ? parsedValue : "parse-failed");
+                    CheckEqual("ini closed quote ignores trailing text", "abc",
+                        Config.TryParseLine("Key=\"abc\" tail", out parsedKey, out parsedValue)
+                            ? parsedValue : "parse-failed");
+                    CheckEqual("ini unterminated double quote recovers content", "C:/node",
+                        Config.TryParseLine("NodePath=\"C:/node", out parsedKey, out parsedValue)
+                            ? parsedValue : "parse-failed");
+                    CheckEqual("ini unterminated single quote recovers content", "latest",
+                        Config.TryParseLine("InstallTag='latest", out parsedKey, out parsedValue)
+                            ? parsedValue : "parse-failed");
+                    CheckEqual("ini unterminated quote keeps doubled quotes", "a\"b",
+                        Config.TryParseLine("Proxy=\"a\"\"b", out parsedKey, out parsedValue)
                             ? parsedValue : "parse-failed");
                     CheckEqual("ini written port", "30200", Config.ReadIniValue(writePath, "port"));
                     CheckEqual("ini written semicolon path", "C:/work;old", Config.ReadIniValue(writePath, "NodePath"));
