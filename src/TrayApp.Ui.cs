@@ -416,7 +416,7 @@ namespace PiWebTray
                     return;
                 }
                 // Explicit start/open consent for the install that follows.
-                BeginInstall(false, true, true);
+                BeginInstall(false, true, true, true);
                 return;
             }
             if (_phase == Phase.Installing)
@@ -466,7 +466,7 @@ namespace PiWebTray
             {
                 // The user clicked the icon, which counts as consent to install or repair
                 if (_probe == null || _probe.NeedsNode) BeginEnvironmentCheck(true, true);
-                else BeginInstall(false, true, true);
+                else BeginInstall(false, true, true, true);
                 return;
             }
             StartServer(true);

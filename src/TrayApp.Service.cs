@@ -596,6 +596,7 @@ namespace PiWebTray
         {
             ClearPendingOwnerActions(false);
             InvalidateOwnerCheck();
+            _installUserRequested = false;
             _phase = Phase.Failed;
             _openWhenReady = false;
             _pendingRestart = false;
@@ -1324,6 +1325,10 @@ namespace PiWebTray
 
             ClearPendingOwnerActions(false);
             InvalidateOwnerCheck();
+            // A start request supersedes an install that was waiting for the port
+            // owner. The queued click no longer reaches an install, so it must not
+            // make a later automatic install grab the foreground.
+            _installUserRequested = false;
 
             // A new explicit start overrides an earlier deliberate stop. This matters
             // when an update is still downloading: a user stop must not be undone by
@@ -1725,6 +1730,10 @@ namespace PiWebTray
             _installAfterStopWorkerForce = false;
             _installAfterStopWorkerStart = false;
             _installAfterStopWorkerOpen = false;
+            // A stop supersedes an install click that was only waiting for a
+            // previous stop worker; it must not resurface a window for an install
+            // that will never run.
+            _installUserRequested = false;
 
             // A stop requested while an environment probe is deciding whether to
             // start the service must also cancel that queued start.

@@ -175,6 +175,12 @@ namespace PiWebTray
         private bool _installAfterStopWorkerForce;
         private bool _installAfterStopWorkerStart;
         private bool _installAfterStopWorkerOpen;
+        // True while an install the user explicitly asked for is still pending. The
+        // progress window is brought to the front when it finally starts, because a
+        // deferred install begins from the poll timer, where the tray no longer has
+        // foreground rights. Automatic (startup) installs leave this false so they
+        // never steal focus.
+        private bool _installUserRequested;
         private bool _installRestartService;   // a running service was stopped and must come back
         private bool _installStartAfter;       // start the service after a successful install
         private bool _installOpenAfter;        // open the browser once that service is ready

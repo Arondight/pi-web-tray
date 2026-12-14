@@ -67,22 +67,38 @@ namespace PiWebTray
         // thenStart/thenOpen describe what to do after a successful install. A menu-driven
         // dependency update must not start a service the user had stopped; a startup install
         // or an icon click passes its own intent instead of reusing _autoStartService.
-        private void BeginInstall(bool force, bool thenStart, bool thenOpen)
+        // userRequested marks an explicit menu/icon click, so a deferred install can
+        // bring its progress window to the front when it finally starts.
+        private void BeginInstall(bool force, bool thenStart, bool thenOpen,
+            bool userRequested = false)
         {
+            if (userRequested) _installUserRequested = true;
             if (_exiting) return;
             // A new request must not interfere with an install worker that already
             // owns the update lock. PollInstall will consume its result.
             if (_phase == Phase.Installing || _installWorkerRunning)
             {
                 ClearPendingInstallAfterStopWorker();
+                // The click is already satisfied by the running worker. Resurface its
+                // window instead of doing nothing, which looks like a lost click.
+                if (_installForm != null)
+                {
+                    try { ShowInstallForm(); } catch (Exception) { }
+                }
+                _installUserRequested = false;
                 return;
             }
             if (_stopWorkerRunning)
             {
+                bool alreadyQueued = _installAfterStopWorker;
                 _installAfterStopWorker = true;
                 _installAfterStopWorkerForce = _installAfterStopWorkerForce || force;
                 _installAfterStopWorkerStart = _installAfterStopWorkerStart || thenStart;
                 _installAfterStopWorkerOpen = _installAfterStopWorkerOpen || thenOpen;
+                // Waiting for a `pi-web stop` child can take tens of seconds. Say so
+                // once instead of leaving the menu click looking inert.
+                if (!alreadyQueued)
+                    Notify(L.T("install.stepTitle"), L.T("install.stopFirst"));
                 UpdateUi();
                 return;
             }
@@ -97,6 +113,7 @@ namespace PiWebTray
                 // every later CLI install/update/update-helper attempt sees a busy
                 // installation until this process exits.
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 _installAfterStop = false;
                 _installAfterStopForce = false;
                 _installRestartService = false;
@@ -132,6 +149,7 @@ namespace PiWebTray
                 _installStartAfter = false;
                 _installOpenAfter = false;
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 UpdateUi();
                 NotifyWarning(L.T("notify.updateBusyTitle"), L.T("notify.updateBusyBody"));
                 if (restore && _updateStage != UpdateStage.Applying)
@@ -215,6 +233,7 @@ namespace PiWebTray
                     _installAfterCheckOpen = false;
                 }
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 // A live service can keep running with the already loaded Node.js.
                 // Keep Running/RunningUnverified so Stop and Open remain usable; only
                 // downgrade a stable stopped state to NeedsNode.
@@ -253,6 +272,7 @@ namespace PiWebTray
             if (probe.NeedsNode)
             {
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 _phase = Phase.NeedsNode;
                 UpdateUi();
                 NotifyWarningOnce("needs-node-install",
@@ -335,6 +355,7 @@ namespace PiWebTray
             if (ElevatedInstallUnsafe())
             {
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 NotifyWarningOnce("elevated-writable-install",
                     L.T("notify.elevatedWritableTitle"),
                     L.T("notify.elevatedWritableBody"));
@@ -347,6 +368,17 @@ namespace PiWebTray
             if (_phase == Phase.Starting || _phase == Phase.Stopping)
             {
                 ReleaseInstallUpdateLock();
+                // The service action won the race; record it instead of dropping the
+                // user's request without a trace.
+                _installUserRequested = false;
+                try
+                {
+                    Updater.AppendLog(_config.UpdateLogFile,
+                        "dependency update cancelled: the service started or stopped during the install request");
+                }
+                catch (Exception)
+                {
+                }
                 return;
             }
             if (AutostartBusy())
@@ -377,6 +409,7 @@ namespace PiWebTray
                 _installStartAfter = false;
                 _installOpenAfter = false;
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 NotifyWarning(L.T("notify.updateBusyTitle"), L.T("notify.updateBusyBody"));
                 if (restore && _updateStage != UpdateStage.Applying)
                     RestoreServiceAfterInstall();
@@ -397,6 +430,7 @@ namespace PiWebTray
                 // The environment check can finish while the owner check runs; re-guard
                 // here so an install queued before that result is not started anyway.
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 _phase = Phase.NeedsNode;
                 UpdateUi();
                 NotifyWarningOnce("needs-node-install",
@@ -424,6 +458,7 @@ namespace PiWebTray
                 _installRestartService = false;
                 _installStartAfter = false;
                 _installOpenAfter = false;
+                _installUserRequested = false;
                 if (restore && _updateStage != UpdateStage.Applying)
                     RestoreServiceAfterInstall();
                 else
@@ -451,6 +486,7 @@ namespace PiWebTray
                 {
                     MarkInstallPortConflict();
                     ReleaseInstallUpdateLock();
+                    _installUserRequested = false;
                     owner = null;
                     UpdateUi();
                     NotifyPortConflict();
@@ -466,6 +502,7 @@ namespace PiWebTray
                 }
                 RecoverInstallAbortPhase();
                 ReleaseInstallUpdateLock();
+                _installUserRequested = false;
                 owner = null;
                 UpdateUi();
                 return;
@@ -592,6 +629,9 @@ namespace PiWebTray
             }
 
             bool cancelled = _installForm != null && _installForm.Cancelled;
+            // The pending user request has been carried through to the install that
+            // just finished; a later automatic install must not reuse it.
+            _installUserRequested = false;
             bool restartService = _installRestartService;
             bool startAfter = _installStartAfter;
             bool openAfter = _installOpenAfter;
@@ -681,6 +721,7 @@ namespace PiWebTray
         private void AbortInstallAfterStop(bool notify)
         {
             if (!_installAfterStop) return;
+            _installUserRequested = false;
             _installAfterStop = false;
             _installAfterStopForce = false;
             _installRestartService = false;
@@ -739,6 +780,7 @@ namespace PiWebTray
 
         private void AbortInstallStartup(Exception ex)
         {
+            _installUserRequested = false;
             bool restore = _installRestartService;
             _installRestartService = false;
             _installStartAfter = false;
@@ -768,11 +810,35 @@ namespace PiWebTray
 
         private void ShowInstallForm()
         {
-            if (_installForm != null) return;
-            _installForm = new InstallForm();
-            _installForm.FormClosed += delegate { _installForm = null; };
-            _installForm.Show();
-            _installForm.Activate();
+            // A second request must resurface the existing progress window instead of
+            // doing nothing while npm keeps running in the background.
+            InstallForm existing = _installForm;
+            if (existing != null)
+            {
+                BringInstallFormToFront(existing);
+                return;
+            }
+
+            InstallForm form = new InstallForm();
+            _installForm = form;
+            form.FormClosed += delegate { _installForm = null; };
+            form.Show();
+            form.Activate();
+            BringInstallFormToFront(form);
+        }
+
+        // A deferred install starts from the poll timer, where the tray no longer has
+        // foreground rights, so Activate() alone can leave the window behind the
+        // active window: npm runs while the user sees no window. An explicit click
+        // therefore forces the window forward once. Automatic (startup) installs skip
+        // this so they never steal focus from whatever the user is doing.
+        private void BringInstallFormToFront(InstallForm form)
+        {
+            if (form == null) return;
+            bool requested = _installUserRequested;
+            _installUserRequested = false;
+            if (!requested) return;
+            try { Sys.BringToForeground(form.Handle); } catch (Exception) { }
         }
 
         private void CloseInstallForm()
@@ -841,7 +907,7 @@ namespace PiWebTray
                 }
                 if (answer != DialogResult.Yes) return;
             }
-            BeginInstall(true, false, false);
+            BeginInstall(true, false, false, true);
         }
     }
 }
