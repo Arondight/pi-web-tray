@@ -126,13 +126,16 @@ namespace PiWebTray
         internal void SetState(string status, int percent, bool cancellable)
         {
             if (IsDisposed) return;
-            _status.Text = status;
+            string text = status ?? "";
+            bool statusChanged = !string.Equals(_status.Text, text, StringComparison.Ordinal);
+            if (statusChanged) _status.Text = text;
 
             // Unknown progress keeps the last known value. This also keeps the
             // completed download at 100% while the update is being applied.
             if (percent >= 0)
             {
-                _progress.Style = ProgressBarStyle.Continuous;
+                if (_progress.Style != ProgressBarStyle.Continuous)
+                    _progress.Style = ProgressBarStyle.Continuous;
                 int value = Math.Max(0, Math.Min(100, percent));
                 if (value < _progress.Minimum) value = _progress.Minimum;
                 _progress.Value = value;
@@ -145,7 +148,9 @@ namespace PiWebTray
             // buttons during that stage instead of leaving an ineffective close
             // button visible.
             if (ControlBox != canCancel) ControlBox = canCancel;
-            if (IsHandleCreated && Visible) FitHeight();
+            // Only a message that actually changed can need a new height. Refitting
+            // on every progress tick would keep activating the window.
+            if (statusChanged && IsHandleCreated && Visible) FitHeight();
         }
 
         internal void CloseFromOwner()

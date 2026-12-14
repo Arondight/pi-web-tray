@@ -63,6 +63,23 @@ namespace PiWebTray
 
                 Size minimum = form.MinimumSize;
                 bool hasMinimumHeight = minimum.Height > 0;
+
+                // Touching MinimumSize/ClientSize on a visible form activates it.
+                // A periodic status update must not do that when the size is already
+                // right: it steals focus from whatever window the user switched to
+                // and aborts a drag of this window. Only the first fit (where the
+                // constructor minimum is taller than the content) and a real height
+                // change adjust the window. MinimumSize is an outer size, so compare
+                // it with the target outer height rather than the client height.
+                if (height == form.ClientSize.Height
+                    && (!hasMinimumHeight || minimum.Height <= height + chrome))
+                {
+                    // Nothing to fit; still apply the work-area cap, which only
+                    // changes anything when the window is larger than the screen.
+                    FitToWorkingArea(form);
+                    return;
+                }
+
                 if (hasMinimumHeight) form.MinimumSize = new Size(minimum.Width, 1);
                 try
                 {

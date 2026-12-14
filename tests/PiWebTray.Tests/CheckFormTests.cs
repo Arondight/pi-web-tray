@@ -596,6 +596,30 @@ namespace PiWebTray
             }
         }
 
+        // Progress ticks must not touch the window geometry. Rewriting MinimumSize or
+        // ClientSize on a visible form activates it, which steals focus from another
+        // window and aborts a drag; the update dialog then keeps jumping to the front.
+        [TestMethod]
+        public void UpdateFormProgressTicksKeepTheWindowGeometry()
+        {
+            using (UpdateForm form = new UpdateForm(null))
+            {
+                form.CreateControl();
+                form.FitForDisplay();
+                Size client = form.ClientSize;
+                Size minimum = form.MinimumSize;
+                for (int i = 0; i < 12; i++)
+                {
+                    form.SetState(L.T("update.status.downloadingPercent", i * 8), i * 8, true);
+                    form.PerformLayout();
+                }
+                Assert.AreEqual(client, form.ClientSize,
+                    "Progress ticks must not resize the update dialog.");
+                Assert.AreEqual(minimum, form.MinimumSize,
+                    "Progress ticks must not rewrite the update dialog minimum size.");
+            }
+        }
+
         [TestMethod]
         public void NodePromptLayoutFitsContent()
         {
