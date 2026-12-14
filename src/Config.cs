@@ -558,8 +558,13 @@ namespace PiWebTray
                     ReplaceIniFile(temp, IniPath, backup);
                     // An elevated tray in a protected installation writes a new
                     // ini owned by its user; repair the owner immediately so the
-                    // next administrator start still passes the ACL check.
-                    return ProtectInstallFile(IniPath);
+                    // next administrator start still passes the ACL check. A failed
+                    // repair does not undo the write, so the save still succeeded:
+                    // reporting a failure here would leave the running tray on the
+                    // old values while the next start reads the new file. Record
+                    // the problem instead.
+                    if (!ProtectInstallFile(IniPath)) NoteOwnerRepairFailure(IniPath);
+                    return true;
                 }
                 catch (Exception)
                 {
@@ -645,6 +650,21 @@ namespace PiWebTray
                     try { File.Move(backup, ini); } catch (Exception) { }
                 }
                 throw;
+            }
+        }
+
+        // A successful write whose owner repair failed leaves a configuration file
+        // that a later elevated start may refuse. The values are already saved, so
+        // this is a warning for the log instead of a failed save.
+        private void NoteOwnerRepairFailure(string path)
+        {
+            try
+            {
+                Updater.AppendLog(UpdateLogFile,
+                    "configuration was saved, but its owner could not be repaired: " + path);
+            }
+            catch (Exception)
+            {
             }
         }
 

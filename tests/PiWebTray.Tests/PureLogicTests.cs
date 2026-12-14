@@ -4178,6 +4178,15 @@ namespace PiWebTray
                 Check("state port can change",
                     TrayState.TryGetRunningPort(out runningPort) && runningPort == 30222);
 
+                // The elevated update helper must read the tray PID through the
+                // same verified path the tray uses, not a plain file read.
+                int helperPid;
+                Check("helper reads the recorded tray pid",
+                    Updater.TryReadStatePid(TrayState.SessionStatePath(), out helperPid)
+                    && helperPid == System.Diagnostics.Process.GetCurrentProcess().Id);
+                Check("helper rejects a missing state file",
+                    !Updater.TryReadStatePid(Path.Combine(temp, "missing-state.ini"), out helperPid));
+
                 TrayState.Delete();
                 Check("state deleted", !File.Exists(TrayState.StatePath()));
                 Check("session state deleted", !File.Exists(TrayState.SessionStatePath()));
@@ -4192,6 +4201,9 @@ namespace PiWebTray
                         int hardPort;
                         Check("a hard-linked state file is not trusted",
                             !TrayState.TryGetRecordedPort(out hardPort));
+                        int hardPid;
+                        Check("the helper does not follow a hard-linked state file",
+                            !Updater.TryReadStatePid(hardLink, out hardPid));
                     }
                 }
                 finally

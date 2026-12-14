@@ -1666,6 +1666,10 @@ namespace PiWebTray
             _installAfterAutostartStart = false;
             _installAfterAutostartOpen = false;
             ClearPendingStartAfterUpdate();
+            // StopServer drops an install that was still waiting for the port-owner
+            // check; the click that queued it no longer reaches an install, so its
+            // window must not be forced to the front by a later automatic install.
+            _installUserRequested = false;
             StopServer();
         }
 

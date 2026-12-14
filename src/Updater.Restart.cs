@@ -474,29 +474,21 @@ namespace PiWebTray
                 {
                     try
                     {
-                        if (PathSafety.ContainsReparsePoint(path) || !File.Exists(path))
+                        // This runs inside the elevated helper while the data
+                        // directory is user-writable. Read through a verified handle
+                        // (SafeFile rejects reparse points, hard links and a
+                        // handle/path mismatch): a forged or redirected state file
+                        // must not decide that the replacement tray is alive.
+                        int pid;
+                        if (!TryReadStatePid(path, out pid)) continue;
+                        if (pid == oldPid || !IsExpectedTrayProcess(pid, expectedExe))
                             continue;
-                        foreach (string rawLine in File.ReadAllLines(path))
-                        {
-                            string line = rawLine.Trim();
-                            if (!line.StartsWith("Pid=", StringComparison.OrdinalIgnoreCase))
-                                continue;
-
-                            int pid;
-                            if (!int.TryParse(line.Substring(4).Trim(), NumberStyles.Integer,
-                                CultureInfo.InvariantCulture, out pid))
-                            {
-                                continue;
-                            }
-                            if (pid <= 0 || pid == oldPid || !IsExpectedTrayProcess(pid, expectedExe))
-                                continue;
-                            // State is shared by all sessions of this user. Never treat
-                            // a tray from another session as the replacement we started.
-                            int session = NativeProcess.SessionId(pid);
-                            if (session < 0 || session != Sys.CurrentSessionId)
-                                continue;
-                            return pid;
-                        }
+                        // State is shared by all sessions of this user. Never treat
+                        // a tray from another session as the replacement we started.
+                        int session = NativeProcess.SessionId(pid);
+                        if (session < 0 || session != Sys.CurrentSessionId)
+                            continue;
+                        return pid;
                     }
                     catch (Exception)
                     {
@@ -504,6 +496,29 @@ namespace PiWebTray
                 }
             }
             return 0;
+        }
+
+        // Parse the tray PID recorded in a state file through a verified handle.
+        // Shared with the test suite so the hardening above stays covered.
+        internal static bool TryReadStatePid(string path, out int pid)
+        {
+            pid = 0;
+            string[] lines = SafeFile.ReadVerifiedLines(path);
+            if (lines == null) return false;
+            foreach (string rawLine in lines)
+            {
+                string line = rawLine.Trim();
+                if (!line.StartsWith("Pid=", StringComparison.OrdinalIgnoreCase)) continue;
+                int parsed;
+                if (!int.TryParse(line.Substring(4).Trim(), NumberStyles.Integer,
+                    CultureInfo.InvariantCulture, out parsed) || parsed <= 0)
+                {
+                    return false;
+                }
+                pid = parsed;
+                return true;
+            }
+            return false;
         }
     }
 }
