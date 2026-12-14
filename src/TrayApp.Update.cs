@@ -140,6 +140,22 @@ namespace PiWebTray
             return modalOpen && stage == UpdateStage.Checking;
         }
 
+        // What PollUpdate must do with a finished update operation. A modal window
+        // owns a nested message loop, so a download/apply result closes it first and
+        // is handled on the next tick: ExitApp must never run inside that loop.
+        internal enum UpdatePollAction
+        {
+            Wait,
+            CloseModalsAndWait,
+            Consume
+        }
+
+        internal static UpdatePollAction DecideUpdatePollAction(UpdateStage stage, bool modalOpen)
+        {
+            if (ShouldDeferUpdateWhileModal(stage, modalOpen)) return UpdatePollAction.Wait;
+            return modalOpen ? UpdatePollAction.CloseModalsAndWait : UpdatePollAction.Consume;
+        }
+
         private void PollUpdate()
         {
             UpdateStage stage;
@@ -161,15 +177,21 @@ namespace PiWebTray
                 // Close modal windows first, then consume the result on a later
                 // tick. ExitApp must not run inside their nested message loop; in
                 // the apply stage the helper is already waiting for this tray to exit.
-                if (_modalDepth > 0)
+                // Do not consume the result here: leaving the lock with an early
+                // return used to make the close below dead code, so a finished
+                // download stayed pending until the user closed the dialog.
+                UpdatePollAction action = DecideUpdatePollAction(stage, _modalDepth > 0);
+                if (action == UpdatePollAction.Wait) return;
+                if (action == UpdatePollAction.CloseModalsAndWait)
                 {
                     closeBlockingWindows = true;
-                    return;
                 }
-
-                _updateDone = false;
-                _updateStaging = null;
-                _updateError = null;
+                else
+                {
+                    _updateDone = false;
+                    _updateStaging = null;
+                    _updateError = null;
+                }
             }
 
             if (closeBlockingWindows)

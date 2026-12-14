@@ -2165,6 +2165,18 @@ namespace PiWebTray
                 !TrayApp.ShouldDeferUpdateWhileModal(UpdateStage.Applying, true));
             Check("no update result is deferred without a modal window",
                 !TrayApp.ShouldDeferUpdateWhileModal(UpdateStage.Checking, false));
+            CheckEqual("a finished download closes modal windows before continuing",
+                TrayApp.UpdatePollAction.CloseModalsAndWait,
+                TrayApp.DecideUpdatePollAction(UpdateStage.Downloading, true));
+            CheckEqual("a finished apply closes modal windows before continuing",
+                TrayApp.UpdatePollAction.CloseModalsAndWait,
+                TrayApp.DecideUpdatePollAction(UpdateStage.Applying, true));
+            CheckEqual("a finished update consumes the result without a modal window",
+                TrayApp.UpdatePollAction.Consume,
+                TrayApp.DecideUpdatePollAction(UpdateStage.Downloading, false));
+            CheckEqual("a finished check waits for an open modal window",
+                TrayApp.UpdatePollAction.Wait,
+                TrayApp.DecideUpdatePollAction(UpdateStage.Checking, true));
         }
 
         private static void FirewallRuleTests()
