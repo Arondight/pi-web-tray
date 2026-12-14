@@ -129,7 +129,7 @@ Normal use does not require editing the configuration file. The **Settings** win
 | ------------------ | -------- | ------------------------------------------------------------------------------------------------------------ |
 | `Port`             | `30141`  | Service listening port.                                                                                      |
 | `AutoInstall`      | `1`      | Install missing dependencies at startup.                                                                     |
-| `InstallPi`        | `1`      | Also install/update Pi alongside Pi Web; set `0` to skip.                                                    |
+| `InstallPi`        | `0`      | Opt in to installing/updating Pi alongside Pi Web; set `1` to enable.                                        |
 | `AutoRestart`      | `0`      | Restart the service after an unexpected stop.                                                                |
 | `AutoCheckUpdates` | `0`      | Check for a Pi Web Tray update after startup.                                                                |
 | `InstallTag`       | `latest` | Pi Web npm distribution tag or exact version; an exact version is enforced against the installed version.    |

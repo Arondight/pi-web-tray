@@ -752,7 +752,7 @@
     <value>; 启动时自动安装缺失依赖（首次约需 10~20 分钟）</value>
   </data>
   <data name="ini.installPiC" xml:space="preserve">
-    <value>; 可选：随 Pi Web 一并安装 Pi（1 = 启用，0 = 禁用）</value>
+    <value>; 可选：随 Pi Web 一并安装 Pi（1 = 启用，0 = 禁用；默认：0）</value>
   </data>
   <data name="ini.tagC" xml:space="preserve">
     <value>; Pi Web 的 npm 版本标签或具体版本号；Pi 始终使用 latest</value>

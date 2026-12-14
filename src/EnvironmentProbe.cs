@@ -42,8 +42,9 @@ namespace PiWebTray
         internal bool PiCliFound;
         internal string PiCliPath = "";
         internal string PiCliVersion = "";
-        // False when InstallPi=0. Pi Web runs without the separate Pi, so a
-        // missing Pi must not keep the environment from being ready in that mode.
+        // Set from InstallPi, which is off by default. Pi Web runs without the
+        // separate Pi, so a missing Pi must not keep the environment from being
+        // ready unless Pi installation is explicitly enabled.
         internal bool PiCliRequired = true;
         // A configured exact InstallTag can be checked before the tray starts a
         // service or the CLI reports the environment as ready.
@@ -139,7 +140,9 @@ namespace PiWebTray
             DetectNpmPrefix(config, result);
             DetectPiWeb(result);
             DetectPiCli(result, config);
-            result.PiCliRequired = config == null || config.InstallPi;
+            // The default configuration does not install Pi; an absent config is
+            // treated the same way rather than demanding a package nobody asked for.
+            result.PiCliRequired = config != null && config.InstallPi;
 
             if (IsTruthy(Environment.GetEnvironmentVariable("PI_WEB_TRAY_NO_NODE")))
             {

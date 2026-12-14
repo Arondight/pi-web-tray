@@ -752,7 +752,7 @@
     <value>; 啟動時自動安裝缺少的相依套件（首次約需 10~20 分鐘）</value>
   </data>
   <data name="ini.installPiC" xml:space="preserve">
-    <value>; 可選：隨 Pi Web 一併安裝 Pi（1 = 啟用，0 = 停用）</value>
+    <value>; 可選：隨 Pi Web 一併安裝 Pi（1 = 啟用，0 = 停用；預設：0）</value>
   </data>
   <data name="ini.tagC" xml:space="preserve">
     <value>; Pi Web 的 npm 版本標籤或具體版本號；Pi 一律使用 latest</value>

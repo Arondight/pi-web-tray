@@ -24,9 +24,10 @@ namespace PiWebTray
         internal bool PortFromEnvironment;
         internal bool AutostartAdmin;
         internal bool AutoInstall = true;
-        // Pi Web runs without the separately installed Pi. When this is off,
-        // the tray neither installs nor updates Pi, and a missing Pi is optional.
-        internal bool InstallPi = true;
+        // Pi Web runs without the separately installed Pi, so installing Pi is
+        // opt-in: the default is off and the tray then neither installs nor updates
+        // it. Set InstallPi=1 to install/update Pi and to require it.
+        internal bool InstallPi;
         internal bool AutoRestart;
         internal bool AutoCheckUpdates;
         internal string Language = L.Auto;
@@ -178,7 +179,7 @@ namespace PiWebTray
                                 config.AutoInstall = IsTruthy(value, true);
                                 break;
                             case "installpi":
-                                config.InstallPi = IsTruthy(value, true);
+                                config.InstallPi = IsTruthy(value, false);
                                 break;
                             case "autorestart":
                                 config.AutoRestart = IsTruthy(value, false);
@@ -421,7 +422,7 @@ namespace PiWebTray
                 sb.AppendLine("AutoInstall=1");
                 sb.AppendLine();
                 sb.AppendLine(L.T("ini.installPiC"));
-                sb.AppendLine("InstallPi=1");
+                sb.AppendLine("InstallPi=0");
                 sb.AppendLine();
                 sb.AppendLine(L.T("ini.autoRestartC"));
                 sb.AppendLine("AutoRestart=0");

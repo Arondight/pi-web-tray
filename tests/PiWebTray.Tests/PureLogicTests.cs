@@ -2734,6 +2734,8 @@ namespace PiWebTray
             Config config = new Config();
             config.InstallTag = "latest";
             config.NpmRegistry = "";
+            // These cases exercise the opt-in path (InstallPi=1); the default is off.
+            config.InstallPi = true;
 
             List<string> web = new List<string>(new string[] { "@agegr/pi-web@latest" });
             List<string> cli = new List<string>(new string[] { "@earendil-works/pi-coding-agent@latest" });
@@ -2801,6 +2803,15 @@ namespace PiWebTray
                 webOnly[0].Packages.Contains("@agegr/pi-web@latest"));
             CheckEqual("InstallPi=0 force only installs pi-web", 1,
                 Installer.PackagesToInstall(new ProbeResult(), webOnlyConfig, true).Count);
+
+            // The new default must behave exactly like an explicit InstallPi=0.
+            Config defaultConfig = new Config();
+            List<InstallStep> defaultSteps = Installer.StepsToInstall(new ProbeResult(), defaultConfig, false);
+            CheckEqual("the default configuration installs pi-web only", 1, defaultSteps.Count);
+            Check("the default configuration skips the pi step",
+                defaultSteps[0].Packages.Contains("@agegr/pi-web@latest"));
+            CheckEqual("the default force install does not add Pi", 1,
+                Installer.PackagesToInstall(new ProbeResult(), defaultConfig, true).Count);
             ProbeResult optionalCli = new ProbeResult();
             optionalCli.NodeFound = true;
             optionalCli.NodeRunnable = true;
@@ -2872,6 +2883,7 @@ namespace PiWebTray
 
             Config exactConfig = new Config();
             exactConfig.InstallTag = "1.2.3";
+            exactConfig.InstallPi = true;
             CheckEqual("exact pi-web tag keeps cli on latest", "latest",
                 Installer.PiCliTag(exactConfig));
             List<InstallStep> exactSteps = Installer.StepsToInstall(new ProbeResult(), exactConfig, false);
@@ -4534,7 +4546,7 @@ namespace PiWebTray
                 Config fresh = new Config();
                 CheckEqual("field default port", 30141, fresh.Port);
                 Check("field default auto install", fresh.AutoInstall);
-                Check("field default install Pi is on", fresh.InstallPi);
+                Check("field default install Pi is off", !fresh.InstallPi);
                 Check("field default auto restart is off", !fresh.AutoRestart);
                 Check("field default auto update check is off", !fresh.AutoCheckUpdates);
                 CheckEqual("field default install tag", "latest", fresh.InstallTag);
@@ -4549,7 +4561,7 @@ namespace PiWebTray
 
                 CheckEqual("default port", 30141, config.Port);
                 Check("default auto install is on", config.AutoInstall);
-                Check("default install Pi is on", config.InstallPi);
+                Check("default install Pi is off", !config.InstallPi);
                 Check("default auto restart is off", !config.AutoRestart);
                 Check("default auto update check is off", !config.AutoCheckUpdates);
                 CheckEqual("default install tag", "latest", config.InstallTag);
@@ -4563,7 +4575,7 @@ namespace PiWebTray
                 string content = File.ReadAllText(ini);
                 Check("ini documents the port", content.Contains("Port=30141"));
                 Check("ini documents auto install", content.Contains("AutoInstall=1"));
-                Check("ini documents install Pi", content.Contains("InstallPi=1"));
+                Check("ini documents install Pi", content.Contains("InstallPi=0"));
                 Check("ini documents auto restart", content.Contains("AutoRestart=0"));
                 Check("ini documents update checks", content.Contains("AutoCheckUpdates=0"));
                 Check("ini documents the install tag", content.Contains("InstallTag=latest"));
