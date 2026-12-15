@@ -297,7 +297,11 @@ namespace PiWebTray
                 if (!HandleMatchesExpectedPath(source, full)
                     || PathSafety.HasMultipleLinks(source.SafeFileHandle)) return false;
 
-                string name = Path.GetFileName(backup);
+                // A native rename takes the target in NT form. A Win32 absolute path is
+                // rejected (STATUS_OBJECT_NAME_INVALID) and a bare file name only resolves
+                // through the source directory as an implementation detail, so pass the
+                // \??\ path, which every supported Windows version accepts.
+                string name = NativeRenamePath(backup);
                 if (string.IsNullOrEmpty(name)) return false;
                 // FILE_RENAME_INFORMATION has a variable-length UTF-16 filename. Its
                 // native layout uses an 8-byte HANDLE on x64 and a 4-byte HANDLE on x86.
@@ -328,6 +332,28 @@ namespace PiWebTray
                 if (information != IntPtr.Zero) Marshal.FreeHGlobal(information);
                 if (source != null) source.Dispose();
                 if (sourceHandle != null) sourceHandle.Dispose();
+            }
+        }
+
+        // NtSetInformationFile expects an object-manager path when the rename target has
+        // no root handle. A Win32 spelling must be mapped to \??\ (UNC shares to
+        // \??\UNC\) or the kernel rejects the name.
+        private static string NativeRenamePath(string path)
+        {
+            try
+            {
+                string full = Path.GetFullPath(path);
+                if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                    return @"\??\UNC\" + full.Substring(8);
+                if (full.StartsWith(@"\\?\", StringComparison.Ordinal))
+                    full = full.Substring(4);
+                if (full.StartsWith(@"\\", StringComparison.Ordinal))
+                    return @"\??\UNC\" + full.Substring(2);
+                return @"\??\" + full;
+            }
+            catch (Exception)
+            {
+                return "";
             }
         }
     }
