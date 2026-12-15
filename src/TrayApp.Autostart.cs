@@ -200,6 +200,9 @@ namespace PiWebTray
         private bool ShowAdminAutostartWarning(string title, string body,
             bool existingTask, string repairExecutable = null)
         {
+            // This dialog is opened from the menu, a notification and the autostart
+            // worker; never stack it on a dialog that is already up.
+            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return false;
             bool repaired = false;
             BeginModal();
             try

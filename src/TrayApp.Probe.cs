@@ -669,6 +669,8 @@ namespace PiWebTray
         private void RunSelfCheck()
         {
             if (_selfCheckRunning) return;
+            // The report window is modal; do not stack it on another dialog.
+            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
             if (ElevatedInstallUnsafe())
             {
                 NotifyWarning(L.T("notify.elevatedWritableTitle"),

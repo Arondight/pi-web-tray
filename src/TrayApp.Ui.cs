@@ -351,7 +351,9 @@ namespace PiWebTray
 
         private void OpenOrStart()
         {
-            if (_exiting) return;
+            // A tray click can arrive while a modal dialog is up; opening another one
+            // (or a message box) would leave the first dialog unclickable.
+            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
             // An explicit user start/open is a fresh recovery attempt. Without this,
             // three rapid failures would suppress AutoRestart even after the user
             // manually recovered the service.
@@ -514,7 +516,7 @@ namespace PiWebTray
 
         private void ShowLog(string path, string title)
         {
-            if (_exiting) return;
+            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
             if (UpdateBusy() && _updateStage == UpdateStage.Applying) return;
             try
             {
@@ -538,7 +540,7 @@ namespace PiWebTray
 
         private void ShowAbout()
         {
-            if (_exiting) return;
+            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
             if (UpdateBusy() && _updateStage == UpdateStage.Applying) return;
             using (AboutForm form = new AboutForm())
             {
@@ -601,7 +603,7 @@ namespace PiWebTray
 
         private void ShowSettings()
         {
-            if (_exiting) return;
+            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
             if (ForeignUpdateBusy())
             {
                 NotifyWarning(L.T("notify.updateBusyTitle"),

@@ -24,6 +24,11 @@ namespace PiWebTray
         {
             if (_exiting || _exitPromptOpen) return false;
 
+            // An exit requested while a dialog is open (for example --quit from a
+            // console) must not stack a confirmation on it: that would leave the
+            // earlier window unclickable. Close the tray's own dialogs first.
+            if (_modalDepth > 0 && !_exitForUpdateApply) CloseModalWindows();
+
             // The updater's own ExitApp call is the only exit allowed while the helper
             // is replacing files. A menu/CLI exit at that point would abandon the
             // helper or leave the service and the installation in an inconsistent state.

@@ -14,6 +14,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -547,7 +548,18 @@ namespace PiWebTray
             // Re-read the real system state whenever the menu opens (cached, so the menu stays responsive).
             // Keep refreshing the stateful items while the menu remains open, because
             // task creation/removal and permission checks finish asynchronously.
-            _menu.Opening += delegate { UpdateAutostartItems(); };
+            // Refuse to open the menu while a modal dialog owns the thread: starting
+            // Settings, About or the log viewer from here would stack a second modal and
+            // leave the first one unclickable until the new one closes.
+            _menu.Opening += delegate (object sender, CancelEventArgs e)
+            {
+                if (ShouldRefuseModalAction(_modalDepth, _exiting))
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                UpdateAutostartItems();
+            };
             _menu.Opened += delegate { _menuOpen = true; UpdateAutostartItems(); };
             _menu.Closed += delegate { _menuOpen = false; };
 
@@ -671,6 +683,15 @@ namespace PiWebTray
             {
             }
             return ShouldHandleTrayClick(lastClick, now, threshold);
+        }
+
+        // A second modal dialog cannot be opened while one is already up: WinForms
+        // disables every other window of the thread for the duration of a modal dialog,
+        // so the earlier dialog would become unclickable until the later one closes.
+        // Every action that can open a dialog must therefore refuse while one is open.
+        internal static bool ShouldRefuseModalAction(int modalDepth, bool exiting)
+        {
+            return exiting || modalDepth > 0;
         }
 
         internal static bool ShouldHandleTrayClick(DateTime lastClick, DateTime now,

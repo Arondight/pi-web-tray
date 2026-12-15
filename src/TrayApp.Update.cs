@@ -196,7 +196,7 @@ namespace PiWebTray
 
             if (closeBlockingWindows)
             {
-                CloseModalWindowsForUpdate();
+                CloseModalWindows();
                 return;
             }
 
@@ -206,10 +206,10 @@ namespace PiWebTray
         }
 
         // Modal windows such as the log viewer, report and about dialog are shown
-        // with ShowDialog, so they own a nested message loop. Closing them lets the
-        // pending update result be handled by the normal timer tick instead of
-        // waiting for the user.
-        private void CloseModalWindowsForUpdate()
+        // with ShowDialog, so they own a nested message loop. Closing them lets a
+        // pending action be handled by the normal timer tick (or the exit path)
+        // instead of waiting for the user.
+        private void CloseModalWindows()
         {
             List<Form> forms = new List<Form>();
             try
@@ -299,7 +299,10 @@ namespace PiWebTray
 
         private void OfferUpdate(ReleaseInfo release)
         {
-            if (release == null || _exiting || AutostartOperationBusy() || NetworkOperationBusy()) return;
+            // The confirmation is modal; a notification click must not stack it on a
+            // dialog that is already open (the earlier one becomes unclickable).
+            if (release == null || _exiting || _modalDepth > 0
+                || AutostartOperationBusy() || NetworkOperationBusy()) return;
 
             // HandleUpdateCheck calls this while its check is still the active
             // operation. A notification action calls it with no active operation.
