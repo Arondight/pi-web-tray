@@ -56,17 +56,11 @@ namespace PiWebTray
                     FileInfo info = new FileInfo(path);
                     if (info.Exists && info.Length > MaxBytes)
                     {
-                        string backup = path + ".1";
-                        try
-                        {
-                            if (File.Exists(backup)) File.Delete(backup);
-                            File.Move(path, backup);
-                        }
-                        catch (Exception)
-                        {
-                            // A viewer or another process may still hold the file.
-                            // Keep appending instead of dropping this line.
-                        }
+                        // Use the same handle-bound rename as the elevated log host.
+                        // A path-only check followed by File.Move can race a junction
+                        // swap when this logger runs in the service or update helper.
+                        // If a viewer holds the file, append without dropping the line.
+                        LogHost.Rotate(path);
                     }
 
                     // FileShare.ReadWrite lets the tray and an elevated helper append

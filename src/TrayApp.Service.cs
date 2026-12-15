@@ -440,7 +440,8 @@ namespace PiWebTray
         // Another installation (or another user session) must be left alone.
         private bool IsOurPiWeb(PortOwnerInfo owner)
         {
-            return ServiceProbe.MatchesExpectedScript(owner, ExpectedPiWebScript());
+            return ServiceProbe.MatchesExpectedScript(owner, ExpectedPiWebScript(),
+                EffectiveNodePath());
         }
 
         private void PollStarting()

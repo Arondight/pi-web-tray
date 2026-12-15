@@ -407,8 +407,13 @@ namespace PiWebTray
                 if (SendSignal(Instance.OpenSignalName)) return 0;
                 if (portOpen)
                 {
-                    PortOwnerInfo owner = ServiceProbe.Inspect(servicePort, ExpectedPiWebScript(config));
-                    if (owner.IsPiWeb && ServiceProbe.MatchesExpectedScript(owner, ExpectedPiWebScript(config)))
+                    ProbeResult probe = null;
+                    try { probe = EnvironmentProbe.Detect(config); }
+                    catch (Exception) { }
+                    string script = ExpectedPiWebScript(config, probe);
+                    string node = ExpectedNodePath(config, probe);
+                    PortOwnerInfo owner = ServiceProbe.Inspect(servicePort, script);
+                    if (owner.IsPiWeb && ServiceProbe.MatchesExpectedScript(owner, script, node))
                         OpenBrowser(servicePort);
                     else Inform(L.T("notify.portConflictTitle"), L.T("notify.portConflictBody", servicePort));
                 }
@@ -455,8 +460,13 @@ namespace PiWebTray
                 // running service, but do not pretend to start a stopped one.
                 if (portOpen)
                 {
-                    PortOwnerInfo owner = ServiceProbe.Inspect(servicePort, ExpectedPiWebScript(config));
-                    if (owner.IsPiWeb && ServiceProbe.MatchesExpectedScript(owner, ExpectedPiWebScript(config)))
+                    ProbeResult probe = null;
+                    try { probe = EnvironmentProbe.Detect(config); }
+                    catch (Exception) { }
+                    string script = ExpectedPiWebScript(config, probe);
+                    string node = ExpectedNodePath(config, probe);
+                    PortOwnerInfo owner = ServiceProbe.Inspect(servicePort, script);
+                    if (owner.IsPiWeb && ServiceProbe.MatchesExpectedScript(owner, script, node))
                         OpenBrowser(servicePort);
                     else Inform(L.T("notify.portConflictTitle"), L.T("notify.portConflictBody", servicePort));
                     return 0;
@@ -500,11 +510,15 @@ namespace PiWebTray
             if (isTrayOnly || !Net.IsPortOpen(config.Port, 300)) return;
 
             ServiceProbe.Invalidate();
-            string expectedScript = ExpectedPiWebScript(config);
+            ProbeResult probe;
+            try { probe = EnvironmentProbe.Detect(config); }
+            catch (Exception) { return; }
+            string expectedScript = ExpectedPiWebScript(config, probe);
+            string expectedNode = ExpectedNodePath(config, probe);
             PortOwnerInfo owner = ServiceProbe.Inspect(config.Port, expectedScript);
             if (!owner.IsPiWeb) return;
 
-            if (!ServiceProbe.MatchesExpectedScript(owner, expectedScript))
+            if (!ServiceProbe.MatchesExpectedScript(owner, expectedScript, expectedNode))
             {
                 // Another Pi Web installation owns the port. The old tray has already
                 // exited, so returning here would leave the user without a tray. Start
@@ -762,6 +776,14 @@ namespace PiWebTray
             return "";
         }
 
+        internal static string ExpectedNodePath(Config config, ProbeResult probe)
+        {
+            // Never run another environment probe here. The caller already has a result
+            // (or knows that the probe failed) and --stop/Open must stay fast; an absent
+            // probe simply yields no Node evidence, which fails closed in the caller.
+            return probe == null ? "" : (probe.NodePath ?? "");
+        }
+
         // No tray is running, so stop the service through the CLI. A listener that
         // cannot be identified as pi-web is never killed.
         private static bool StopServiceWithoutTray(Config config, int port)
@@ -786,6 +808,7 @@ namespace PiWebTray
                 return false;
             }
             string script = ExpectedPiWebScript(config, probe);
+            string node = ExpectedNodePath(config, probe);
             PortOwnerInfo owner = ServiceProbe.Inspect(port, script);
             if (owner.IsUnknown)
             {
@@ -796,7 +819,7 @@ namespace PiWebTray
             if (owner.Owner == PortOwner.None) return true;
 
             // A different pi-web installation on the same port is not ours; never stop it.
-            if (owner.IsPiWeb && !ServiceProbe.MatchesExpectedScript(owner, script))
+            if (owner.IsPiWeb && !ServiceProbe.MatchesExpectedScript(owner, script, node))
             {
                 ConsoleHost.TryAttach();
                 ConsoleHost.WriteError(L.T("prog.portConflictStop", port));
@@ -817,7 +840,7 @@ namespace PiWebTray
             {
                 ServiceProbe.Invalidate();
                 owner = ServiceProbe.Inspect(port, script);
-                if (!owner.IsPiWeb || !ServiceProbe.MatchesExpectedScript(owner, script))
+                if (!owner.IsPiWeb || !ServiceProbe.MatchesExpectedScript(owner, script, node))
                 {
                     ConsoleHost.TryAttach();
                     ConsoleHost.WriteError(L.T("prog.portConflictStop", port));
@@ -1065,6 +1088,7 @@ namespace PiWebTray
                 return false;
             }
             string script = ExpectedPiWebScript(config, probe);
+            string node = ExpectedNodePath(config, probe);
             PortOwnerInfo owner = ServiceProbe.Inspect(port, script);
 
             // An unreadable listener or a different Pi Web installation must not
@@ -1087,7 +1111,7 @@ namespace PiWebTray
                 return false;
             }
             if (!owner.IsPiWeb) return true;
-            if (!ServiceProbe.MatchesExpectedScript(owner, script))
+            if (!ServiceProbe.MatchesExpectedScript(owner, script, node))
             {
                 if (dryRun) return true;
                 ConsoleHost.WriteError(L.T("prog.portConflictStop", port));
@@ -1183,13 +1207,21 @@ namespace PiWebTray
             // An open port alone can be another program. Confirm that the listener is
             // the Pi Web script this installation manages and that it answers HTTP.
             // Next.js may need a few seconds after opening the port.
-            string script = ExpectedPiWebScript(config);
+            ProbeResult probe;
+            try { probe = EnvironmentProbe.Detect(config); }
+            catch (Exception ex)
+            {
+                ConsoleHost.WriteError(L.T("notify.selfCheckError", ex.Message));
+                return false;
+            }
+            string script = ExpectedPiWebScript(config, probe);
+            string node = ExpectedNodePath(config, probe);
             DateTime deadline = DateTime.Now.AddSeconds(30);
             while (DateTime.Now < deadline)
             {
                 ServiceProbe.Invalidate();
                 PortOwnerInfo owner = ServiceProbe.Inspect(port, script);
-                if (owner.IsPiWeb && ServiceProbe.MatchesExpectedScript(owner, script)
+                if (owner.IsPiWeb && ServiceProbe.MatchesExpectedScript(owner, script, node)
                     && Net.IsHttpOk("http://127.0.0.1:" + port + "/", 1500))
                 {
                     return true;

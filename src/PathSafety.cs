@@ -367,6 +367,10 @@ namespace PiWebTray
         internal static bool SameLocalFile(string left, string right)
         {
             if (string.IsNullOrEmpty(left) || string.IsNullOrEmpty(right)) return false;
+            // The same spelling is the same file object, even for a redirected profile
+            // or a junctioned installation path: refusing it would make the tray unable
+            // to recognise its own service or its own executable. Only the identity
+            // comparison below refuses to follow a link to another location.
             try
             {
                 if (string.Equals(Path.GetFullPath(left), Path.GetFullPath(right),

@@ -478,7 +478,8 @@ namespace PiWebTray
             // command line shows an old script path (for example after a Node/npm
             // prefix change while the old service was still listening).
             bool foreignPiWeb = owner != null && owner.IsPiWeb
-                && !ServiceProbe.MatchesExpectedScript(owner, ExpectedPiWebScript())
+                && !ServiceProbe.MatchesExpectedScript(owner, ExpectedPiWebScript(),
+                    EffectiveNodePath())
                 && !TrayOwnsPort(owner);
             if (ownerCheckFailed || foreignOwner || foreignPiWeb)
             {

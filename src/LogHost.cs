@@ -156,6 +156,30 @@ namespace PiWebTray
         private static extern uint GetFinalPathNameByHandle(SafeFileHandle file,
             StringBuilder path, uint pathLength, uint flags);
 
+        [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+        private static extern SafeFileHandle CreateFileW(string fileName,
+            uint desiredAccess, uint shareMode, IntPtr securityAttributes,
+            uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+
+        [DllImport("ntdll.dll")]
+        private static extern int NtSetInformationFile(SafeFileHandle file,
+            out IoStatusBlock ioStatusBlock, IntPtr fileInformation,
+            uint bufferSize, int informationClass);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct IoStatusBlock
+        {
+            public int Status;
+            public IntPtr Information;
+        }
+
+        private const uint GenericRead = 0x80000000;
+        private const uint GenericWrite = 0x40000000;
+        private const uint Delete = 0x00010000;
+        private const uint FileShareReadWriteDelete = 0x00000007;
+        private const uint OpenExisting = 3;
+        private const int FileRenameInformation = 10;
+
         private static FileStream Open(string path)
         {
             FileStream stream = null;
@@ -192,16 +216,9 @@ namespace PiWebTray
         {
             try
             {
-                StringBuilder buffer = new StringBuilder(32768);
-                uint length = GetFinalPathNameByHandle(stream.SafeFileHandle, buffer,
-                    (uint)buffer.Capacity, 0);
-                if (length == 0 || length >= buffer.Capacity) return false;
-                string final = buffer.ToString();
-                if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-                    final = @"\\" + final.Substring(8);
-                else if (final.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
-                    final = final.Substring(4);
-                final = Path.GetFullPath(final);
+                if (stream == null) return false;
+                string final = FinalPath(stream.SafeFileHandle);
+                if (string.IsNullOrEmpty(final)) return false;
                 expected = Path.GetFullPath(expected);
                 if (!string.Equals(final, expected, StringComparison.OrdinalIgnoreCase))
                 {
@@ -232,16 +249,85 @@ namespace PiWebTray
             }
         }
 
-        private static void Rotate(string path)
+        private static string FinalPath(SafeFileHandle handle)
         {
             try
             {
-                string backup = path + ".1";
-                if (File.Exists(backup)) File.Delete(backup);
-                if (File.Exists(path)) File.Move(path, backup);
+                if (handle == null || handle.IsInvalid) return "";
+                StringBuilder buffer = new StringBuilder(32768);
+                uint length = GetFinalPathNameByHandle(handle, buffer,
+                    (uint)buffer.Capacity, 0);
+                if (length == 0 || length >= buffer.Capacity) return "";
+                string final = buffer.ToString();
+                if (final.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
+                    final = @"\\" + final.Substring(8);
+                else if (final.StartsWith(@"\\?\", StringComparison.OrdinalIgnoreCase))
+                    final = final.Substring(4);
+                return Path.GetFullPath(final);
             }
             catch (Exception)
             {
+                return "";
+            }
+        }
+
+        // Rename through an opened source handle. Native FileRenameInformation with
+        // a null root and a simple filename renames in the source file's current
+        // directory, without re-resolving a destination directory or the process CWD.
+        internal static bool Rotate(string path)
+        {
+            SafeFileHandle sourceHandle = null;
+            FileStream source = null;
+            IntPtr information = IntPtr.Zero;
+            try
+            {
+                if (string.IsNullOrEmpty(path)) return false;
+                string full = Path.GetFullPath(path);
+                string backup = full + ".1";
+                if (PathSafety.ContainsReparsePoint(full)
+                    || PathSafety.ContainsReparsePoint(backup)) return false;
+
+                // DELETE is requested only for rotation. Normal log appenders retain
+                // their existing sharing behavior when a viewer holds the log open.
+                sourceHandle = CreateFileW(full, GenericRead | GenericWrite | Delete,
+                    FileShareReadWriteDelete, IntPtr.Zero, OpenExisting, 0, IntPtr.Zero);
+                if (sourceHandle.IsInvalid) return false;
+                source = new FileStream(sourceHandle, FileAccess.ReadWrite, 4096, false);
+                sourceHandle = null; // The FileStream now owns the handle.
+                if (!HandleMatchesExpectedPath(source, full)
+                    || PathSafety.HasMultipleLinks(source.SafeFileHandle)) return false;
+
+                string name = Path.GetFileName(backup);
+                if (string.IsNullOrEmpty(name)) return false;
+                // FILE_RENAME_INFORMATION has a variable-length UTF-16 filename. Its
+                // native layout uses an 8-byte HANDLE on x64 and a 4-byte HANDLE on x86.
+                int rootOffset = IntPtr.Size == 8 ? 8 : 4;
+                int lengthOffset = rootOffset + IntPtr.Size;
+                int nameOffset = lengthOffset + sizeof(uint);
+                int structureSize = IntPtr.Size == 8 ? 24 : 16;
+                int size = structureSize + name.Length * sizeof(char);
+                information = Marshal.AllocHGlobal(size);
+                Marshal.Copy(new byte[size], 0, information, size);
+                Marshal.WriteByte(information, 0, 1); // ReplaceIfExists = TRUE
+                Marshal.WriteIntPtr(information, rootOffset, IntPtr.Zero);
+                Marshal.WriteInt32(information, lengthOffset, name.Length * sizeof(char));
+                Marshal.Copy(name.ToCharArray(), 0,
+                    IntPtr.Add(information, nameOffset), name.Length);
+
+                IoStatusBlock statusBlock;
+                int status = NtSetInformationFile(source.SafeFileHandle, out statusBlock,
+                    information, (uint)size, FileRenameInformation);
+                return status >= 0;
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+            finally
+            {
+                if (information != IntPtr.Zero) Marshal.FreeHGlobal(information);
+                if (source != null) source.Dispose();
+                if (sourceHandle != null) sourceHandle.Dispose();
             }
         }
     }

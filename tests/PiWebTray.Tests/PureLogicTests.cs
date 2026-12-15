@@ -590,19 +590,48 @@ namespace PiWebTray
                 "Basic setup complete",
                 Shell.RedactSecrets("Basic setup complete"));
 
+            string expectedScript = @"C:\one\pi-web.js";
+            string expectedNode = typeof(ServiceProbe).Assembly.Location;
             PortOwnerInfo owner = new PortOwnerInfo
             {
                 Owner = PortOwner.PiWeb,
-                ScriptPath = @"C:\one\pi-web.js"
+                ScriptPath = expectedScript,
+                ImagePath = expectedNode.ToUpperInvariant()
             };
-            Check("accepts the same pi-web script",
-                ServiceProbe.MatchesExpectedScript(owner, @"c:\ONE\pi-web.js"));
+            Check("accepts the same pi-web script and Node image",
+                ServiceProbe.MatchesExpectedScript(owner, @"c:\ONE\pi-web.js", expectedNode));
             Check("rejects another installation",
-                !ServiceProbe.MatchesExpectedScript(owner, @"C:\two\pi-web.js"));
+                !ServiceProbe.MatchesExpectedScript(owner, @"C:\two\pi-web.js", expectedNode));
             Check("rejects a command line without a script path",
-                !ServiceProbe.MatchesExpectedScript(new PortOwnerInfo { Owner = PortOwner.PiWeb }, @"C:\two\pi-web.js"));
+                !ServiceProbe.MatchesExpectedScript(new PortOwnerInfo
+                {
+                    Owner = PortOwner.PiWeb,
+                    ImagePath = expectedNode
+                }, @"C:\two\pi-web.js", expectedNode));
             Check("rejects an unknown expected script",
-                !ServiceProbe.MatchesExpectedScript(owner, ""));
+                !ServiceProbe.MatchesExpectedScript(owner, "", expectedNode));
+            Check("rejects an unknown expected Node image",
+                !ServiceProbe.MatchesExpectedScript(owner, expectedScript, ""));
+            Check("rejects a listener with no image evidence",
+                !ServiceProbe.MatchesExpectedScript(new PortOwnerInfo
+                {
+                    Owner = PortOwner.PiWeb,
+                    ScriptPath = expectedScript
+                }, expectedScript, expectedNode));
+            Check("accepts another Node.js image for the same script",
+                ServiceProbe.MatchesExpectedScript(new PortOwnerInfo
+                {
+                    Owner = PortOwner.PiWeb,
+                    ScriptPath = expectedScript,
+                    ImagePath = @"C:\other\nodejs\node.exe"
+                }, expectedScript, expectedNode));
+            Check("rejects a non-Node image carrying the same pi-web script",
+                !ServiceProbe.MatchesExpectedScript(new PortOwnerInfo
+                {
+                    Owner = PortOwner.PiWeb,
+                    ScriptPath = expectedScript,
+                    ImagePath = typeof(SelfTest).Assembly.Location
+                }, expectedScript, expectedNode));
         }
 
         private static void PathSplitTests()
@@ -1568,6 +1597,42 @@ namespace PiWebTray
                 Check("a file without a hard link is accepted",
                     !PathSafety.ContainsHardLinkInTree(root));
 
+                string remote = @"\\server\share\pi-web.js";
+                // The same spelling is the same file object even when the location is a
+                // redirected network profile: refusing it would make the tray unable to
+                // recognise its own service. Only a different spelling must not follow a
+                // remote or linked path to prove identity.
+                Check("an identical UNC file path is the same file",
+                    PathSafety.SameLocalFile(remote, remote));
+                Check("an identical UNC directory path is the same directory",
+                    PathSafety.SameDirectory(@"\\server\share\dir", @"\\server\share\dir"));
+                Check("a different UNC spelling does not prove identity",
+                    !PathSafety.SameLocalFile(remote, @"\\server\share2\pi-web.js"));
+
+                string junctionTarget = Path.Combine(root, "junction-target");
+                string junction = Path.Combine(root, "junction-link");
+                Directory.CreateDirectory(junctionTarget);
+                string junctionFile = Path.Combine(junctionTarget, "pi-web.js");
+                File.WriteAllText(junctionFile, "ordinary local file");
+                Check("identical ordinary local file paths remain valid",
+                    PathSafety.SameLocalFile(junctionFile, junctionFile));
+                if (CreateJunction(junction, junctionTarget))
+                {
+                    string alias = Path.Combine(junction, "pi-web.js");
+                    Check("identical file paths through a junction are the same file",
+                        PathSafety.SameLocalFile(alias, alias));
+                    Check("an identical junction directory is the same directory",
+                        PathSafety.SameDirectory(junction, junction));
+                    // A different spelling that crosses the junction must still be rejected.
+                    Check("a junction alias does not match its target by identity",
+                        !PathSafety.SameLocalFile(alias, junctionFile));
+                    Directory.Delete(junction, false);
+                }
+                else
+                {
+                    Console.WriteLine("[skip] junctions unavailable for local identity test");
+                }
+
                 if (!CreateHardLinkW(link, target, IntPtr.Zero))
                 {
                     // FAT/exotic temp volumes cannot create hard links; the method
@@ -1746,6 +1811,14 @@ namespace PiWebTray
                 Check("AppendRaw writes the new line after rotation",
                     File.ReadAllText(big).IndexOf("after-rotation", StringComparison.Ordinal) >= 0);
 
+                File.WriteAllText(big, new string('r', (int)LogWriter.MaxBytes + 1));
+                File.WriteAllText(big + ".1", "stale backup");
+                Check("handle-bound rotation replaces an existing backup",
+                    LogHost.Rotate(big) && !File.Exists(big)
+                    && new FileInfo(big + ".1").Length == LogWriter.MaxBytes + 1);
+                Check("handle-bound rotation does not retain the stale backup",
+                    File.ReadAllText(big + ".1") != "stale backup");
+
                 string target = Path.Combine(root, "target.log");
                 File.WriteAllText(target, "original");
                 string link = Path.Combine(root, "link.log");
@@ -1754,15 +1827,47 @@ namespace PiWebTray
                     LogWriter.AppendRaw(link, "should-not-appear");
                     Check("AppendRaw refuses a hard link",
                         File.ReadAllText(target).IndexOf("should-not-appear", StringComparison.Ordinal) < 0);
+                    File.WriteAllText(target, new string('h', (int)LogWriter.MaxBytes + 1));
+                    LogWriter.AppendRaw(link, "must-not-rotate");
+                    Check("rotation refuses a hard-linked source",
+                        !File.Exists(link + ".1") && File.Exists(link));
+                    Check("a refused hard-link rotation leaves the target unchanged",
+                        File.ReadAllText(target).Length == LogWriter.MaxBytes + 1
+                        && File.ReadAllText(target).IndexOf("must-not-rotate",
+                            StringComparison.Ordinal) < 0);
                 }
                 else
                 {
                     Console.WriteLine("[skip] hard links unavailable for LogWriter test");
                 }
+
+                string junctionTarget = Path.Combine(root, "rotation-target");
+                string junction = Path.Combine(root, "rotation-link");
+                Directory.CreateDirectory(junctionTarget);
+                string protectedLog = Path.Combine(junctionTarget, "reparse.log");
+                File.WriteAllText(protectedLog, new string('j', (int)LogWriter.MaxBytes + 1));
+                if (CreateJunction(junction, junctionTarget))
+                {
+                    string alias = Path.Combine(junction, "reparse.log");
+                    Check("direct rotation rejects a reparse-point source path",
+                        !LogHost.Rotate(alias));
+                    LogWriter.AppendRaw(alias, "must-not-cross-junction");
+                    Check("reparse-point rotation leaves the source in place",
+                        File.Exists(protectedLog) && !File.Exists(protectedLog + ".1"));
+                    Check("reparse-point rotation does not append to the target",
+                        File.ReadAllText(protectedLog).Length == LogWriter.MaxBytes + 1
+                        && File.ReadAllText(protectedLog).IndexOf("must-not-cross-junction",
+                            StringComparison.Ordinal) < 0);
+                    Directory.Delete(junction, false);
+                }
+                else
+                {
+                    Console.WriteLine("[skip] junctions unavailable for LogWriter rotation test");
+                }
             }
             finally
             {
-                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
+                try { if (Directory.Exists(root)) PathSafety.DeleteTreeSafe(root); } catch (Exception) { }
             }
         }
 
@@ -2198,9 +2303,30 @@ namespace PiWebTray
             Check("firewall delete rule targets the same name",
                 delete.Contains("delete rule name=")
                 && delete.Contains(Shell.Quote(Firewall.RuleName())));
-            Check("firewall show rule targets the same name",
-                Firewall.BuildShowRuleArguments().Contains("show rule name=")
-                && Firewall.BuildShowRuleArguments().Contains(Shell.Quote(Firewall.RuleName())));
+            Check("firewall add rule targets the same name",
+                Firewall.BuildAddRuleArguments(30141).Contains("add rule name=")
+                && Firewall.BuildAddRuleArguments(30141).Contains(Shell.Quote(Firewall.RuleName())));
+
+            CheckEqual("firewall distinguishes a missing rule from a query failure",
+                FirewallRuleState.Missing, Firewall.ClassifyRuleQueryError(
+                    new COMException("missing", unchecked((int)0x80070002))));
+            // The COM interop layer maps ERROR_FILE_NOT_FOUND to FileNotFoundException
+            // rather than COMException; classification must not depend on the type.
+            CheckEqual("firewall classifies the mapped file-not-found error",
+                FirewallRuleState.Missing, Firewall.ClassifyRuleQueryError(
+                    new System.IO.FileNotFoundException("missing")));
+            CheckEqual("firewall treats access denied as unknown",
+                FirewallRuleState.Unknown, Firewall.ClassifyRuleQueryError(
+                    new COMException("denied", unchecked((int)0x80070005))));
+            CheckEqual("firewall unwraps reflected COM errors",
+                FirewallRuleState.Missing, Firewall.ClassifyRuleQueryError(
+                    new System.Reflection.TargetInvocationException(
+                        new COMException("missing", unchecked((int)0x80070002)))));
+            CheckEqual("firewall does not infer absence from a non-COM error",
+                FirewallRuleState.Unknown,
+                Firewall.ClassifyRuleQueryError(new InvalidOperationException("failed")));
+            CheckEqual("firewall does not infer absence from no error evidence",
+                FirewallRuleState.Unknown, Firewall.ClassifyRuleQueryError(null));
         }
 
         private static void NpmWorkingDirectoryTests()
@@ -4018,13 +4144,27 @@ namespace PiWebTray
                 !ServiceProbe.MatchesExpectedScript(new PortOwnerInfo
                 {
                     Owner = PortOwner.PiWeb,
-                    ScriptPath = decoyExtracted
-                }, decoyExpected));
+                    ScriptPath = decoyExtracted,
+                    ImagePath = typeof(ServiceProbe).Assembly.Location
+                }, decoyExpected, typeof(ServiceProbe).Assembly.Location));
             Check("the real pi-web script is still accepted",
                 ServiceProbe.IsPiWebCommandLine(
                     "\"C:\\Program Files\\nodejs\\node.exe\" \""
                     + decoyExpected + "\" --no-open -p 30141"));
             Check("empty command rejected", !ServiceProbe.IsPiWebCommandLine(""));
+
+            // The `next start` child owns the listening socket, but its command line
+            // carries the dependency binary, not pi-web.js. It must not be reported as
+            // the launcher: the parent lookup has to run so the installation is
+            // recognised without the tray's own process handle.
+            string nextChild = "\"C:\\Program Files\\nodejs\\node.exe\" "
+                + "\"C:\\Users\\u\\AppData\\Roaming\\npm\\node_modules\\@agegr\\pi-web\\node_modules\\next\\dist\\bin\\next\" start -p 30141";
+            Check("a nested pi-web dependency is still a pi-web process",
+                ServiceProbe.IsPiWebCommandLine(nextChild));
+            CheckEqual("a nested dependency binary is not the launcher script",
+                "", ServiceProbe.ExtractScriptPath(nextChild));
+            CheckEqual("a nested dependency binary is not the expected script",
+                "", ServiceProbe.ExtractScriptPath(nextChild, decoyExpected));
 
             // Node options that consume a separate value must not let that value
             // pose as the running script (node --require helper.js app.js).

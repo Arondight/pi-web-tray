@@ -27,6 +27,7 @@ namespace PiWebTray
         internal DateTime StartTime = DateTime.MinValue;
         internal string Detail = "";
         internal string ScriptPath = "";
+        internal string ImagePath = "";
         internal bool ForeignSession;
         internal bool ForeignUser;
         // The probe itself failed (for example a process API access error or a
@@ -172,6 +173,9 @@ namespace PiWebTray
             }
 
             string commandLine = pid > 4 ? ReadCommandLine(pid) : "";
+            // Keep the executable image with the command-line evidence. A script
+            // argument alone must never authorize stopping or replacing an install.
+            string imagePath = pid > 4 ? NativeProcess.ImagePath(pid) : "";
 
             string expectedPath = ExtractScriptPath(commandLine, expectedScript);
             if (IsPiWebCommandLine(commandLine) || expectedPath.Length > 0)
@@ -198,6 +202,7 @@ namespace PiWebTray
                     StartTime = listenerStart,
                     Detail = "Pi Web command line",
                     ScriptPath = scriptPath,
+                    ImagePath = imagePath,
                     // A matching script path is not proof that this is our
                     // account's process when the token SID could not be read.
                     ProbeIncomplete = userUnknown
@@ -222,7 +227,6 @@ namespace PiWebTray
             string detail = string.IsNullOrEmpty(commandLine)
                 ? "process details are unavailable"
                 : "process is not Pi Web";
-            string imagePath = pid > 4 ? NativeProcess.ImagePath(pid) : "";
             if (!string.IsNullOrEmpty(imagePath)) detail += " (" + imagePath + ")";
 
             return new PortOwnerInfo
@@ -273,8 +277,21 @@ namespace PiWebTray
 
         private static bool IsPiWebScriptPath(string path)
         {
-            return path.IndexOf("pi-web.js", StringComparison.OrdinalIgnoreCase) >= 0
-                || ContainsPiWebPackageMarker(path);
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                // Only the pi-web launcher itself is the script this installation runs.
+                // A nested dependency such as node_modules\next\dist\bin\next lives under
+                // the package directory but is not pi-web.js: accepting it would report the
+                // `next start` child (which owns the listening socket) as the owner and skip
+                // the parent lookup that carries the real script path.
+                return Path.GetFileName(path).EndsWith("pi-web.js",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         private static bool ContainsPiWebPackageMarker(string text)
@@ -363,7 +380,10 @@ namespace PiWebTray
             catch (Exception)
             {
             }
-            return ContainsPiWebPackageMarker(value);
+            // A launcher without a script extension (for example the dependency's own
+            // `next` binary) is not a concrete script; the package marker already proves
+            // this is a pi-web process, and the parent lookup finds pi-web.js.
+            return false;
         }
 
         private static List<string> SplitCommandLine(string commandLine)
@@ -411,7 +431,8 @@ namespace PiWebTray
             }
         }
 
-        internal static bool MatchesExpectedScript(PortOwnerInfo owner, string expectedScript)
+        internal static bool MatchesExpectedScript(PortOwnerInfo owner,
+            string expectedScript, string expectedNode)
         {
             if (owner == null || !owner.IsPiWeb) return false;
             // A probe that could not read the command line/owner is not proof of
@@ -424,7 +445,29 @@ namespace PiWebTray
             // Compare the file identity for local paths so an 8.3 spelling of the
             // same script is not reported as a foreign install. A different junction
             // alias is rejected conservatively by SameLocalFile.
-            return PathSafety.SameLocalFile(owner.ScriptPath, expectedScript);
+            if (!PathSafety.SameLocalFile(owner.ScriptPath, expectedScript)) return false;
+
+            // An arbitrary executable can carry a pi-web.js argument. Mutating actions
+            // additionally require the listener to be a Node.js process. Missing image
+            // evidence fails closed, just like an incomplete command-line or owner-SID
+            // probe.
+            if (string.IsNullOrEmpty(expectedNode) || string.IsNullOrEmpty(owner.ImagePath))
+                return false;
+            if (PathSafety.SameLocalFile(owner.ImagePath, expectedNode)) return true;
+            // A Node.js upgrade or reinstall changes the effective node.exe while the
+            // running service keeps using the old image (the tray deliberately leaves a
+            // live service alone). The script identity above already pins this
+            // installation, so accept another Node.js executable instead of reporting the
+            // tray's own service as a foreign installation.
+            try
+            {
+                return string.Equals(Path.GetFileName(owner.ImagePath), "node.exe",
+                    StringComparison.OrdinalIgnoreCase);
+            }
+            catch (Exception)
+            {
+                return false;
+            }
         }
 
         internal static int ParseListenerPid(string netstatOutput, int port)

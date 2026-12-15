@@ -7,9 +7,18 @@
 
 using System;
 using System.Diagnostics;
+using System.Reflection;
+using System.Runtime.InteropServices;
 
 namespace PiWebTray
 {
+    internal enum FirewallRuleState
+    {
+        Missing,
+        Present,
+        Unknown
+    }
+
     internal static class Firewall
     {
         // Firewall rules are machine-wide. Keep one rule per Windows user and
@@ -40,11 +49,6 @@ namespace PiWebTray
             return "advfirewall firewall delete rule name=" + Shell.Quote(RuleName());
         }
 
-        internal static string BuildShowRuleArguments()
-        {
-            return "advfirewall firewall show rule name=" + Shell.Quote(RuleName());
-        }
-
         // Apply the rule without launching another process. Used by a tray that
         // already has the administrator token.
         internal static bool ApplyDirect(bool enabled, int port, out string error)
@@ -63,7 +67,7 @@ namespace PiWebTray
                 // success; the follow-up query distinguishes "no rule" from a
                 // delete that did not happen.
                 if (RunNetsh(BuildDeleteRuleArguments(), out error)) return true;
-                if (!RuleExists())
+                if (QueryRuleState() == FirewallRuleState.Missing)
                 {
                     error = "";
                     return true;
@@ -72,10 +76,18 @@ namespace PiWebTray
                 return false;
             }
 
+            FirewallRuleState state = QueryRuleState();
+            if (state == FirewallRuleState.Unknown)
+            {
+                error = L.T("network.firewallFailed");
+                return false;
+            }
+
             // Update an existing rule in place instead of deleting it first. If
             // netsh fails, the previous rule remains in force and a port change
             // can be rolled back without losing network access.
-            if (RuleExists())
+            bool exists = state == FirewallRuleState.Present;
+            if (exists)
             {
                 if (!RunNetsh(BuildSetRuleArguments(port), out error)) return false;
             }
@@ -86,9 +98,12 @@ namespace PiWebTray
                 RunNetsh(BuildDeleteRuleArguments(), out error);
                 return false;
             }
-            if (!RuleExists())
+            if (QueryRuleState() != FirewallRuleState.Present)
             {
-                RunNetsh(BuildDeleteRuleArguments(), out error);
+                // Only a newly added rule can be rolled back safely. If updating
+                // an existing rule succeeded but verification is inconclusive,
+                // deleting it would turn a query failure into a configuration change.
+                if (!exists) RunNetsh(BuildDeleteRuleArguments(), out error);
                 error = L.T("network.firewallFailed");
                 return false;
             }
@@ -109,22 +124,25 @@ namespace PiWebTray
             }
             if (elevated) return ApplyDirect(enabled, port, out error);
 
-            bool exists = RuleExists();
+            FirewallRuleState state = QueryRuleState();
             if (!enabled)
             {
-                if (!exists) return true;
+                if (state == FirewallRuleState.Missing) return true;
+                // An unknown state is not proof of absence. Try the elevated
+                // delete so a stale allow rule is not left behind just because
+                // the local firewall query failed.
                 if (!RunNetshElevated(BuildDeleteRuleArguments(), out error))
                 {
                     // The rule may have disappeared between the query and the
-                    // elevated command. Only report failure if it still exists.
-                    if (!RuleExists())
+                    // elevated command. Only an explicit missing result is success.
+                    if (QueryRuleState() == FirewallRuleState.Missing)
                     {
                         error = "";
                         return true;
                     }
                     return false;
                 }
-                if (RuleExists())
+                if (QueryRuleState() != FirewallRuleState.Missing)
                 {
                     error = L.T("network.firewallFailed");
                     return false;
@@ -132,11 +150,16 @@ namespace PiWebTray
                 return true;
             }
 
-            string arguments = exists
+            if (state == FirewallRuleState.Unknown)
+            {
+                error = L.T("network.firewallFailed");
+                return false;
+            }
+            string arguments = state == FirewallRuleState.Present
                 ? BuildSetRuleArguments(port)
                 : BuildAddRuleArguments(port);
             if (!RunNetshElevated(arguments, out error)) return false;
-            if (!RuleExists())
+            if (QueryRuleState() != FirewallRuleState.Present)
             {
                 error = L.T("network.firewallFailed");
                 return false;
@@ -195,10 +218,61 @@ namespace PiWebTray
             }
         }
 
-        private static bool RuleExists()
+        private const int ErrorFileNotFound = unchecked((int)0x80070002);
+
+        // INetFwRules.Item reports ERROR_FILE_NOT_FOUND only when the named rule is
+        // absent. The interop layer surfaces that HRESULT as FileNotFoundException
+        // rather than COMException, so classify by HRESULT and unwrap reflection
+        // wrappers instead of testing the exception type. Any other failure means the
+        // state is unknown: it is not proof that no rule exists, so it must not
+        // authorize adding a rule or reporting that one was removed.
+        internal static FirewallRuleState ClassifyRuleQueryError(Exception error)
         {
-            string error;
-            return RunNetsh(BuildShowRuleArguments(), out error);
+            for (Exception current = error; current != null; current = current.InnerException)
+            {
+                if (current.HResult == ErrorFileNotFound) return FirewallRuleState.Missing;
+            }
+            return FirewallRuleState.Unknown;
+        }
+
+        // INetFwPolicy2 exists from Windows Vista on and a standard user may read the
+        // rule list, so this works before and after elevation. Its Item property takes
+        // a name; Type.InvokeMember cannot reach a parameterized COM property (the late
+        // binder raises a parameter-count or member-not-found error), so the call goes
+        // through an IDispatch invoke performed by the C# runtime binder.
+        private static FirewallRuleState QueryRuleState()
+        {
+            object policy = null;
+            try
+            {
+                Type type = Type.GetTypeFromProgID("HNetCfg.FwPolicy2");
+                if (type == null) return FirewallRuleState.Unknown;
+                policy = Activator.CreateInstance(type);
+                if (policy == null) return FirewallRuleState.Unknown;
+                dynamic rules = policy.GetType().InvokeMember("Rules",
+                    BindingFlags.GetProperty, null, policy, null);
+                if (rules == null) return FirewallRuleState.Unknown;
+                dynamic rule = rules.Item(RuleName());
+                return rule == null ? FirewallRuleState.Unknown : FirewallRuleState.Present;
+            }
+            catch (Exception ex)
+            {
+                return ClassifyRuleQueryError(ex);
+            }
+            finally
+            {
+                ReleaseComObject(policy);
+            }
+        }
+
+        private static void ReleaseComObject(object value)
+        {
+            if (value == null) return;
+            try
+            {
+                if (Marshal.IsComObject(value)) Marshal.FinalReleaseComObject(value);
+            }
+            catch (Exception) { }
         }
 
         private static bool RunNetsh(string arguments, out string error)
