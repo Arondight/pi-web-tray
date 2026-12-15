@@ -197,35 +197,32 @@ namespace PiWebTray
                 false);
         }
 
-        private bool ShowAdminAutostartWarning(string title, string body,
+        private void ShowAdminAutostartWarning(string title, string body,
             bool existingTask, string repairExecutable = null)
         {
-            // This dialog is opened from the menu, a notification and the autostart
-            // worker; never stack it on a dialog that is already up.
-            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return false;
-            bool repaired = false;
-            BeginModal();
-            try
+            if (_exiting) return;
+            AdminAutostartWarningForm open = _adminWarningForm;
+            if (open != null && !open.IsDisposed)
             {
-                using (AdminAutostartWarningForm form = new AdminAutostartWarningForm(
-                    title, body, repairExecutable))
-                {
-                    form.ShowDialog();
-                    repaired = form.RepairSucceeded;
-                }
+                try { Sys.BringToForeground(open.Handle); } catch (Exception) { }
+                return;
             }
-            finally
+            AdminAutostartWarningForm form = new AdminAutostartWarningForm(
+                title, body, repairExecutable);
+            _adminWarningForm = form;
+            form.FormClosed += delegate
             {
-                EndModal();
-            }
-
-            if (repaired)
-            {
+                _adminWarningForm = null;
+                bool repaired = form.RepairSucceeded;
+                form.Dispose();
+                if (!repaired) return;
                 Notify(L.T("auto.repairDoneTitle"), existingTask
                     ? L.T("auto.repairSuccessExisting")
                     : L.T("auto.repairSuccessRetry"));
-            }
-            return repaired;
+            };
+            // Modeless: the repair runs on its own worker and the user can keep using the
+            // tray while the window is open.
+            ShowModeless(form);
         }
 
         // Existing tasks created by older releases are not covered by the toggle-time

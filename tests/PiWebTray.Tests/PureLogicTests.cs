@@ -2228,17 +2228,6 @@ namespace PiWebTray
                 !TrayApp.ShouldHandleTrayClick(start, start.AddMilliseconds(750), 900));
             Check("a click after a slower interval is handled",
                 TrayApp.ShouldHandleTrayClick(start, start.AddMilliseconds(900), 900));
-
-            // A second modal dialog cannot be opened while one is up: WinForms disables
-            // every other window of the thread, so the earlier dialog becomes unclickable.
-            Check("actions are allowed without a modal dialog",
-                !TrayApp.ShouldRefuseModalAction(0, false));
-            Check("actions are refused while a dialog is open",
-                TrayApp.ShouldRefuseModalAction(1, false));
-            Check("nested dialogs are refused as well",
-                TrayApp.ShouldRefuseModalAction(2, false));
-            Check("actions are refused while exiting",
-                TrayApp.ShouldRefuseModalAction(0, true));
         }
 
         private static void UpdateRestartPolicyTests()

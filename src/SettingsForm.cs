@@ -52,6 +52,9 @@ namespace PiWebTray
         }
 
         internal bool RestartRequested { get; private set; }
+        // Set when the user saved. The window is modeless, so the tray decides what to
+        // do from this flag when the form closes.
+        internal bool Saved { get; private set; }
 
         // The settings dialog can open while the tray is still verifying whether
         // the old port belongs to it. Keep the port field disabled until that
@@ -732,6 +735,7 @@ namespace PiWebTray
             _config.ConfiguredNodePath = nodePathRaw;
 
             RestartRequested = restart;
+            Saved = true;
             DialogResult = DialogResult.OK;
             Close();
             return true;

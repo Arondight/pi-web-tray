@@ -14,7 +14,6 @@
 
 using System;
 using System.Collections.Generic;
-using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -106,6 +105,14 @@ namespace PiWebTray
         // the launch environment changes before a restart.
         private string _serviceWorkingDir;
         private InstallForm _installForm;
+        // Modeless tray windows. Each is created once and activated again on a repeated
+        // request, so two windows for the same purpose cannot exist. Log viewers are
+        // per file and may coexist.
+        private SettingsForm _settingsForm;
+        private AboutForm _aboutForm;
+        private CheckForm _checkForm;
+        private AdminAutostartWarningForm _adminWarningForm;
+        private readonly List<LogForm> _logForms = new List<LogForm>();
 
         private Phase _phaseValue = Phase.Checking;
         // Central choke point for every phase change. The setter records the
@@ -548,18 +555,7 @@ namespace PiWebTray
             // Re-read the real system state whenever the menu opens (cached, so the menu stays responsive).
             // Keep refreshing the stateful items while the menu remains open, because
             // task creation/removal and permission checks finish asynchronously.
-            // Refuse to open the menu while a modal dialog owns the thread: starting
-            // Settings, About or the log viewer from here would stack a second modal and
-            // leave the first one unclickable until the new one closes.
-            _menu.Opening += delegate (object sender, CancelEventArgs e)
-            {
-                if (ShouldRefuseModalAction(_modalDepth, _exiting))
-                {
-                    e.Cancel = true;
-                    return;
-                }
-                UpdateAutostartItems();
-            };
+            _menu.Opening += delegate { UpdateAutostartItems(); };
             _menu.Opened += delegate { _menuOpen = true; UpdateAutostartItems(); };
             _menu.Closed += delegate { _menuOpen = false; };
 
@@ -688,10 +684,31 @@ namespace PiWebTray
         // A second modal dialog cannot be opened while one is already up: WinForms
         // disables every other window of the thread for the duration of a modal dialog,
         // so the earlier dialog would become unclickable until the later one closes.
-        // Every action that can open a dialog must therefore refuse while one is open.
-        internal static bool ShouldRefuseModalAction(int modalDepth, bool exiting)
+        // The tray's own windows are therefore modeless: each one can stay open while
+        // another opens or the menu is used, and closing one never affects the others.
+        // Native message boxes stay modal per thread; they are short-lived questions.
+        private static void ShowModeless(Form form)
         {
-            return exiting || modalDepth > 0;
+            if (form == null) return;
+            form.Show();
+            try { Sys.BringToForeground(form.Handle); } catch (Exception) { }
+        }
+
+        // A modeless form fires FormClosed inside its own Close() call. Work that may
+        // restart the tray or open another window waits for that call to return.
+        private void RunAfterDialog(Action action)
+        {
+            if (action == null) return;
+            System.Windows.Forms.Timer defer = new System.Windows.Forms.Timer();
+            defer.Interval = 1;
+            defer.Tick += delegate
+            {
+                defer.Stop();
+                defer.Dispose();
+                if (_exiting) return;
+                try { action(); } catch (Exception) { }
+            };
+            defer.Start();
         }
 
         internal static bool ShouldHandleTrayClick(DateTime lastClick, DateTime now,

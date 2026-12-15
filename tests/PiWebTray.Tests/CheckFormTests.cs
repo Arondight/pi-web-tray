@@ -394,6 +394,8 @@ namespace PiWebTray
                         "The save-and-restart path must save successfully.");
                     Assert.IsTrue(form.RestartRequested,
                         "Save and restart must ask the tray to restart.");
+                    Assert.IsTrue(form.Saved,
+                        "A successful save must be visible to the tray after the form closes.");
                     Assert.AreEqual(DialogResult.OK, form.DialogResult);
                 }
             }

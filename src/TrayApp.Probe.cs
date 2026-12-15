@@ -668,9 +668,13 @@ namespace PiWebTray
 
         private void RunSelfCheck()
         {
+            CheckForm open = _checkForm;
+            if (open != null && !open.IsDisposed)
+            {
+                try { Sys.BringToForeground(open.Handle); } catch (Exception) { }
+                return;
+            }
             if (_selfCheckRunning) return;
-            // The report window is modal; do not stack it on another dialog.
-            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
             if (ElevatedInstallUnsafe())
             {
                 NotifyWarning(L.T("notify.elevatedWritableTitle"),
@@ -681,42 +685,29 @@ namespace PiWebTray
             UpdateUi();
             try
             {
-                // Show the report immediately and let it probe on its own background
-                // thread. Previously the menu action stayed visually idle until the
-                // whole environment probe had finished.
+                // The report probes on its own background thread, so it can stay open
+                // while the user opens another window or uses the menu.
                 ProbeResult initial = _probe ?? new ProbeResult();
-                ProbeResult latest;
-                BeginModal();
-                try
+                CheckForm form = new CheckForm(_config, initial, _elevated, true);
+                _checkForm = form;
+                form.FormClosed += delegate
                 {
-                    latest = CheckForm.ShowReport(_config, initial, _elevated, true);
-                }
-                finally
-                {
-                    EndModal();
-                }
-                // The window returns null when it was closed before its background
-                // probe completed. Applying the initial placeholder would turn a live
-                // service into NeedsNode/Failed without any new evidence.
-                if (latest != null) ApplyProbeResult(latest);
+                    _checkForm = null;
+                    // A form closed before its refresh finished has no new evidence.
+                    ProbeResult latest = form.ProbeIsFresh ? form.Probe : null;
+                    _selfCheckRunning = false;
+                    form.Dispose();
+                    UpdateUi();
+                    if (latest != null)
+                        RunAfterDialog(delegate { ApplyProbeResult(latest); });
+                };
+                ShowModeless(form);
             }
             catch (Exception ex)
             {
-                BeginModal();
-                try
-                {
-                    MessageBox.Show(L.T("notify.selfCheckError", ex.Message), L.T("sc.title"),
-                        MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                }
-                finally
-                {
-                    EndModal();
-                }
-            }
-            finally
-            {
                 _selfCheckRunning = false;
                 UpdateUi();
+                NotifyError(L.T("sc.title"), L.T("notify.selfCheckError", ex.Message));
             }
         }
     }

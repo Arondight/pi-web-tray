@@ -205,10 +205,10 @@ namespace PiWebTray
             else if (stage == UpdateStage.Applying) HandleUpdateApply(error);
         }
 
-        // Modal windows such as the log viewer, report and about dialog are shown
-        // with ShowDialog, so they own a nested message loop. Closing them lets a
-        // pending action be handled by the normal timer tick (or the exit path)
-        // instead of waiting for the user.
+        // The tray's own windows are modeless, so they no longer own a nested message
+        // loop. A native message box still does: while one is up the update result stays
+        // pending (CloseModalWindows then finds nothing to close and the next tick
+        // retries) until the user answers it.
         private void CloseModalWindows()
         {
             List<Form> forms = new List<Form>();
@@ -255,19 +255,11 @@ namespace PiWebTray
                 EndUpdate();
                 if (!silent)
                 {
-                    BeginModal();
-                    try
-                    {
-                        MessageBox.Show(
-                            L.T("update.upToDateBody", Program.Version),
-                            L.T("update.upToDateTitle"),
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Information);
-                    }
-                    finally
-                    {
-                        EndModal();
-                    }
+                    // An informational result must not take a modal window: the tray has
+                    // to stay usable, and a window opened afterwards would otherwise leave
+                    // this message unclickable.
+                    Notify(L.T("update.upToDateTitle"),
+                        L.T("update.upToDateBody", Program.Version));
                 }
                 return;
             }
@@ -299,8 +291,8 @@ namespace PiWebTray
 
         private void OfferUpdate(ReleaseInfo release)
         {
-            // The confirmation is modal; a notification click must not stack it on a
-            // dialog that is already open (the earlier one becomes unclickable).
+            // The confirmation is a native message box: it is thread-modal, so do not
+            // open it on top of another question that is still waiting for an answer.
             if (release == null || _exiting || _modalDepth > 0
                 || AutostartOperationBusy() || NetworkOperationBusy()) return;
 

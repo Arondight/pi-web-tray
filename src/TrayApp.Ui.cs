@@ -351,9 +351,7 @@ namespace PiWebTray
 
         private void OpenOrStart()
         {
-            // A tray click can arrive while a modal dialog is up; opening another one
-            // (or a message box) would leave the first dialog unclickable.
-            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
+            if (_exiting) return;
             // An explicit user start/open is a fresh recovery attempt. Without this,
             // three rapid failures would suppress AutoRestart even after the user
             // manually recovered the service.
@@ -368,19 +366,10 @@ namespace PiWebTray
             }
             if (_phase == Phase.PortConflict)
             {
-                BeginModal();
-                try
-                {
-                    MessageBox.Show(
-                        L.T("notify.portConflictBody", _port),
-                        L.T("notify.portConflictTitle"),
-                        MessageBoxButtons.OK,
-                        MessageBoxIcon.Warning);
-                }
-                finally
-                {
-                    EndModal();
-                }
+                // Informational: report it without a modal window and open Settings,
+                // which is where the port can be changed.
+                NotifyWarning(L.T("notify.portConflictTitle"),
+                    L.T("notify.portConflictBody", _port));
                 ShowSettings();
                 return;
             }
@@ -516,7 +505,7 @@ namespace PiWebTray
 
         private void ShowLog(string path, string title)
         {
-            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
+            if (_exiting) return;
             if (UpdateBusy() && _updateStage == UpdateStage.Applying) return;
             try
             {
@@ -525,12 +514,16 @@ namespace PiWebTray
                     NotifyError(L.T("notify.openLogFailed"), L.T("update.error.unsafePath"));
                     return;
                 }
-                using (LogForm form = new LogForm(path, title))
+                // Modeless and per file: several log viewers can be open at once, and
+                // each one only reads with a share-friendly handle.
+                LogForm form = new LogForm(path, title);
+                _logForms.Add(form);
+                form.FormClosed += delegate
                 {
-                    BeginModal();
-                    try { form.ShowDialog(); }
-                    finally { EndModal(); }
-                }
+                    _logForms.Remove(form);
+                    form.Dispose();
+                };
+                ShowModeless(form);
             }
             catch (Exception ex)
             {
@@ -540,14 +533,22 @@ namespace PiWebTray
 
         private void ShowAbout()
         {
-            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
+            if (_exiting) return;
             if (UpdateBusy() && _updateStage == UpdateStage.Applying) return;
-            using (AboutForm form = new AboutForm())
+            AboutForm open = _aboutForm;
+            if (open != null && !open.IsDisposed)
             {
-                BeginModal();
-                try { form.ShowDialog(); }
-                finally { EndModal(); }
+                try { Sys.BringToForeground(open.Handle); } catch (Exception) { }
+                return;
             }
+            AboutForm form = new AboutForm();
+            _aboutForm = form;
+            form.FormClosed += delegate
+            {
+                _aboutForm = null;
+                form.Dispose();
+            };
+            ShowModeless(form);
         }
 
         // These stable phases can own the old port without a tracked _server
@@ -603,7 +604,14 @@ namespace PiWebTray
 
         private void ShowSettings()
         {
-            if (ShouldRefuseModalAction(_modalDepth, _exiting)) return;
+            if (_exiting) return;
+            // Single instance: a repeated request brings the open dialog forward.
+            SettingsForm open = _settingsForm;
+            if (open != null && !open.IsDisposed)
+            {
+                try { Sys.BringToForeground(open.Handle); } catch (Exception) { }
+                return;
+            }
             if (ForeignUpdateBusy())
             {
                 NotifyWarning(L.T("notify.updateBusyTitle"),
@@ -620,7 +628,6 @@ namespace PiWebTray
             int previousPort = _port;
             bool installPiBefore = _config.InstallPi;
             string installTagBefore = _config.InstallTag;
-            bool restartRequested = false;
             // A running/starting/stopping service owns the old port. Changing the
             // configured port without restarting the whole tray would make CLI
             // commands and the service state disagree, so require a stopped service.
@@ -636,233 +643,243 @@ namespace PiWebTray
                 && NeedsListenerOwnerProbeForPortChange(_phase);
             bool allowPortChange = CanApplyPortChange(_phase, oldPortListening,
                 TrackedServerAlive(), needOwnerProbe);
-            using (SettingsForm form = new SettingsForm(_config, allowPortChange, _elevated))
-            {
-                if (needOwnerProbe)
-                {
-                    form.Shown += delegate
-                    {
-                        Thread worker = new Thread(delegate ()
-                        {
-                            bool portOpenAtProbe = false;
-                            bool ownerIsOurs = true;
-                            try
-                            {
-                                portOpenAtProbe = Net.IsPortOpen(_port, 200);
-                                if (portOpenAtProbe) ownerIsOurs = ListenerLooksOurs(true);
-                                else ownerIsOurs = false;
-                            }
-                            catch (Exception) { }
-                            try
-                            {
-                                form.BeginInvoke(new Action(delegate ()
-                                {
-                                    if (form.IsDisposed) return;
-                                    if (!ownerIsOurs && _phase == phaseAtSettings
-                                        && CanApplyPortChange(_phase, oldPortListening,
-                                            TrackedServerAlive(), false))
-                                    {
-                                        form.SetPortChangeAllowed(true);
-                                    }
-                                }));
-                            }
-                            catch (Exception)
-                            {
-                            }
-                        });
-                        worker.IsBackground = true;
-                        try { worker.Start(); }
-                        catch (Exception) { }
-                    };
-                }
-                DialogResult result;
-                BeginModal();
-                try
-                {
-                    result = form.ShowDialog();
-                }
-                finally
-                {
-                    EndModal();
-                }
-                if (result == DialogResult.OK)
-                {
-                    restartRequested = form.RestartRequested;
 
-                    // Commit the new port once the firewall rule (if any) is in place.
-                    Action commitPort = delegate
+            SettingsForm form = new SettingsForm(_config, allowPortChange, _elevated);
+            _settingsForm = form;
+            if (needOwnerProbe)
+            {
+                form.Shown += delegate
+                {
+                    Thread worker = new Thread(delegate ()
                     {
-                        // No usable service owns the old port. If a tracked wrapper
-                        // survived a failed start, release it before the tray starts
-                        // using a different port.
-                        KillTrackedServer();
-                        _port = _config.Port;
-                        // A probe for the old port may still be in flight. Drop it and
-                        // every action waiting for it; a stale result could make the
-                        // new port look running or conflicted.
-                        ClearPendingOwnerActions(false);
-                        _stopAfterOwnerCheck = false;
-                        InvalidateOwnerCheck();
-                        ServiceProbe.Invalidate();
-                        _lastOwnerCheck = DateTime.MinValue;
-                        _lastNotified = "";
-                        if (_phase == Phase.PortConflict) _phase = Phase.Stopped;
-                        if (!TrayState.Save(Sys.CurrentProcessId, _elevated, _port))
+                        bool portOpenAtProbe = false;
+                        bool ownerIsOurs = true;
+                        try
                         {
-                            NotifyWarningOnce("state-save",
-                                L.T("notify.stateSaveTitle"),
-                                L.T("notify.stateSaveBody", TrayState.Folder));
+                            portOpenAtProbe = Net.IsPortOpen(_port, 200);
+                            if (portOpenAtProbe) ownerIsOurs = ListenerLooksOurs(true);
+                            else ownerIsOurs = false;
                         }
-                        UpdateUi();
-                    };
-                    Action revertPort = delegate
-                    {
-                        _config.Port = previousPort;
-                        _config.ConfiguredPort = previousPort;
-                        if (!_config.SetValue("Port", previousPort.ToString()))
-                            NotifyError(L.T("settings.title"), L.T("settings.saveFailed"));
-                    };
-                    // The settings tail runs after the port decision, which may be
-                    // asynchronous when a firewall rule must be updated first.
-                    Action<bool> finishSave = delegate (bool portRejected)
-                    {
-                        if (_config.AutoCheckUpdates)
+                        catch (Exception) { }
+                        try
                         {
-                            if (_autoUpdateCheckAt == DateTime.MinValue)
-                                _autoUpdateCheckAt = DateTime.Now.AddSeconds(5);
+                            form.BeginInvoke(new Action(delegate ()
+                            {
+                                if (form.IsDisposed) return;
+                                if (!ownerIsOurs && _phase == phaseAtSettings
+                                    && CanApplyPortChange(_phase, oldPortListening,
+                                        TrackedServerAlive(), false))
+                                {
+                                    form.SetPortChangeAllowed(true);
+                                }
+                            }));
+                        }
+                        catch (Exception)
+                        {
+                        }
+                    });
+                    worker.IsBackground = true;
+                    try { worker.Start(); }
+                    catch (Exception) { }
+                };
+            }
+
+            form.FormClosed += delegate
+            {
+                _settingsForm = null;
+                bool saved = form.Saved;
+                bool restartRequested = form.RestartRequested;
+                form.Dispose();
+                if (!saved) return;
+                // The form is still unwinding its Close() call here; run the port and
+                // restart work on a later message so it cannot re-enter that call.
+                RunAfterDialog(delegate
+                {
+                    ApplySettingsResult(restartRequested, previousPort,
+                        installPiBefore, installTagBefore);
+                });
+            };
+            // Modeless: the tray menu and the other windows stay usable meanwhile.
+            ShowModeless(form);
+        }
+
+        // Post-save work of the settings dialog. Runs after the modeless form closed:
+        // the port change may touch the firewall and save-and-restart restarts the tray.
+        private void ApplySettingsResult(bool restartRequested, int previousPort,
+            bool installPiBefore, string installTagBefore)
+        {
+            // Commit the new port once the firewall rule (if any) is in place.
+            Action commitPort = delegate
+            {
+                // No usable service owns the old port. If a tracked wrapper
+                // survived a failed start, release it before the tray starts
+                // using a different port.
+                KillTrackedServer();
+                _port = _config.Port;
+                // A probe for the old port may still be in flight. Drop it and
+                // every action waiting for it; a stale result could make the
+                // new port look running or conflicted.
+                ClearPendingOwnerActions(false);
+                _stopAfterOwnerCheck = false;
+                InvalidateOwnerCheck();
+                ServiceProbe.Invalidate();
+                _lastOwnerCheck = DateTime.MinValue;
+                _lastNotified = "";
+                if (_phase == Phase.PortConflict) _phase = Phase.Stopped;
+                if (!TrayState.Save(Sys.CurrentProcessId, _elevated, _port))
+                {
+                    NotifyWarningOnce("state-save",
+                        L.T("notify.stateSaveTitle"),
+                        L.T("notify.stateSaveBody", TrayState.Folder));
+                }
+                UpdateUi();
+            };
+            Action revertPort = delegate
+            {
+                _config.Port = previousPort;
+                _config.ConfiguredPort = previousPort;
+                if (!_config.SetValue("Port", previousPort.ToString()))
+                    NotifyError(L.T("settings.title"), L.T("settings.saveFailed"));
+            };
+            // The settings tail runs after the port decision, which may be
+            // asynchronous when a firewall rule must be updated first.
+            Action<bool> finishSave = delegate (bool portRejected)
+            {
+                if (_config.AutoCheckUpdates)
+                {
+                    if (_autoUpdateCheckAt == DateTime.MinValue)
+                        _autoUpdateCheckAt = DateTime.Now.AddSeconds(5);
+                }
+                else
+                {
+                    _autoUpdateCheckAt = DateTime.MinValue;
+                }
+                if (!_config.AutoRestart)
+                {
+                    _autoRestartAt = DateTime.MinValue;
+                    _autoRestartAttempts = 0;
+                }
+                if (restartRequested)
+                {
+                    RestartTray();
+                    return;
+                }
+                if (!portRejected)
+                {
+                    // Turning Pi installation on/off or changing an exact
+                    // InstallTag changes readiness without changing the
+                    // installed packages. Refresh the cached probe.
+                    bool readinessChanged = _config.InstallPi != installPiBefore
+                        || !string.Equals(_config.InstallTag, installTagBefore,
+                            StringComparison.Ordinal);
+                    if (readinessChanged && !IsServiceActionInProgress())
+                    {
+                        if (_probe == null)
+                        {
+                            BeginEnvironmentCheck(false, false);
                         }
                         else
                         {
-                            _autoUpdateCheckAt = DateTime.MinValue;
+                            _probe.PiCliRequired = _config.InstallPi;
+                            EnvironmentProbe.ApplyInstallTag(_probe, _config);
+                            ApplyProbeResult(_probe);
                         }
-                        if (!_config.AutoRestart)
-                        {
-                            _autoRestartAt = DateTime.MinValue;
-                            _autoRestartAttempts = 0;
-                        }
-                        if (restartRequested)
-                        {
-                            RestartTray();
-                            return;
-                        }
-                        if (!portRejected)
-                        {
-                            // Turning Pi installation on/off or changing an exact
-                            // InstallTag changes readiness without changing the
-                            // installed packages. Refresh the cached probe.
-                            bool readinessChanged = _config.InstallPi != installPiBefore
-                                || !string.Equals(_config.InstallTag, installTagBefore,
-                                    StringComparison.Ordinal);
-                            if (readinessChanged && !IsServiceActionInProgress())
-                            {
-                                if (_probe == null)
-                                {
-                                    BeginEnvironmentCheck(false, false);
-                                }
-                                else
-                                {
-                                    _probe.PiCliRequired = _config.InstallPi;
-                                    EnvironmentProbe.ApplyInstallTag(_probe, _config);
-                                    ApplyProbeResult(_probe);
-                                }
-                            }
-                            Notify(L.T("settings.savedTitle"), L.T("settings.savedBody"));
-                        }
-                    };
-                    if (_config.Port != previousPort)
+                    }
+                    Notify(L.T("settings.savedTitle"), L.T("settings.savedBody"));
+                }
+            };
+            if (_config.Port != previousPort)
+            {
+                // The state can change while the modal dialog is open (for example
+                // an auto-restart or a start signal). Never adopt a new port while
+                // the service this tray started may still own the old one. A foreign
+                // program on the old port must not block the configuration change:
+                // changing the port is exactly how the user resolves a conflict.
+                bool currentOldPortListening = Net.IsPortOpen(previousPort, 200);
+                bool currentListenerIsOurs = false;
+                if (NeedsListenerOwnerProbeForPortChange(_phase)
+                    && currentOldPortListening)
+                {
+                    // Re-probe on the final commit path. The background probe
+                    // only keeps the dialog responsive; ownership can change
+                    // while the dialog is open.
+                    currentListenerIsOurs = ListenerLooksOurs(true);
+                }
+                bool canApplyPort = CanApplyPortChange(_phase, currentOldPortListening,
+                    _server != null && !_server.HasExited, currentListenerIsOurs);
+                if (!canApplyPort)
+                {
+                    revertPort();
+                    BeginModal();
+                    try
                     {
-                        // The state can change while the modal dialog is open (for example
-                        // an auto-restart or a start signal). Never adopt a new port while
-                        // the service this tray started may still own the old one. A foreign
-                        // program on the old port must not block the configuration change:
-                        // changing the port is exactly how the user resolves a conflict.
-                        bool currentOldPortListening = Net.IsPortOpen(previousPort, 200);
-                        bool currentListenerIsOurs = false;
-                        if (NeedsListenerOwnerProbeForPortChange(_phase)
-                            && currentOldPortListening)
+                        MessageBox.Show(L.T("settings.portRequiresStopped"),
+                            L.T("settings.title"),
+                            MessageBoxButtons.OK,
+                            MessageBoxIcon.Warning);
+                    }
+                    finally
+                    {
+                        EndModal();
+                    }
+                    finishSave(true);
+                }
+                else if (_config.NetworkAccess && Net.IsPortOpen(_config.Port, 200))
+                {
+                    // Do not open the firewall for a port that is still owned
+                    // by another program. The Settings dialog already warned
+                    // that the new port is occupied; enable network access only
+                    // after that port is free.
+                    revertPort();
+                    NotifyError(L.T("network.failedTitle"), L.T("network.portBusy"));
+                    finishSave(true);
+                }
+                else if (_config.NetworkAccess)
+                {
+                    // Network access keeps one rule for the current port. Update
+                    // it off the UI thread before committing the port so a failed
+                    // UAC/netsh operation does not leave a stale rule behind.
+                    int newPort = _config.Port;
+                    bool elevated = _elevated;
+                    bool started = BeginNetworkOperation(
+                        delegate ()
                         {
-                            // Re-probe on the final commit path. The background probe
-                            // only keeps the dialog responsive; ownership can change
-                            // while the dialog is open.
-                            currentListenerIsOurs = ListenerLooksOurs(true);
-                        }
-                        bool canApplyPort = CanApplyPortChange(_phase, currentOldPortListening,
-                            _server != null && !_server.HasExited, currentListenerIsOurs);
-                        if (!canApplyPort)
+                            string firewallError;
+                            bool ok = Firewall.Configure(true, newPort, elevated,
+                                out firewallError);
+                            return new NetworkOpResult { Ok = ok, Error = firewallError };
+                        },
+                        delegate (NetworkOpResult networkResult)
                         {
-                            revertPort();
-                            BeginModal();
-                            try
+                            if (networkResult.Ok)
                             {
-                                MessageBox.Show(L.T("settings.portRequiresStopped"),
-                                    L.T("settings.title"),
-                                    MessageBoxButtons.OK,
-                                    MessageBoxIcon.Warning);
+                                commitPort();
+                                finishSave(false);
                             }
-                            finally
+                            else
                             {
-                                EndModal();
-                            }
-                            finishSave(true);
-                        }
-                        else if (_config.NetworkAccess && Net.IsPortOpen(_config.Port, 200))
-                        {
-                            // Do not open the firewall for a port that is still owned
-                            // by another program. The Settings dialog already warned
-                            // that the new port is occupied; enable network access only
-                            // after that port is free.
-                            revertPort();
-                            NotifyError(L.T("network.failedTitle"), L.T("network.portBusy"));
-                            finishSave(true);
-                        }
-                        else if (_config.NetworkAccess)
-                        {
-                            // Network access keeps one rule for the current port. Update
-                            // it off the UI thread before committing the port so a failed
-                            // UAC/netsh operation does not leave a stale rule behind.
-                            int newPort = _config.Port;
-                            bool elevated = _elevated;
-                            bool started = BeginNetworkOperation(
-                                delegate ()
-                                {
-                                    string firewallError;
-                                    bool ok = Firewall.Configure(true, newPort, elevated,
-                                        out firewallError);
-                                    return new NetworkOpResult { Ok = ok, Error = firewallError };
-                                },
-                                delegate (NetworkOpResult networkResult)
-                                {
-                                    if (networkResult.Ok)
-                                    {
-                                        commitPort();
-                                        finishSave(false);
-                                    }
-                                    else
-                                    {
-                                        revertPort();
-                                        NotifyError(L.T("network.failedTitle"), networkResult.Error);
-                                        finishSave(true);
-                                    }
-                                });
-                            if (!started)
-                            {
-                                // Another install/update owns the installation lock. Keep
-                                // the old port rather than leaving ini and tray disagreeing.
                                 revertPort();
+                                NotifyError(L.T("network.failedTitle"), networkResult.Error);
                                 finishSave(true);
                             }
-                        }
-                        else
-                        {
-                            commitPort();
-                            finishSave(false);
-                        }
-                    }
-                    else
+                        });
+                    if (!started)
                     {
-                        finishSave(false);
+                        // Another install/update owns the installation lock. Keep
+                        // the old port rather than leaving ini and tray disagreeing.
+                        revertPort();
+                        finishSave(true);
                     }
                 }
+                else
+                {
+                    commitPort();
+                    finishSave(false);
+                }
+            }
+            else
+            {
+                finishSave(false);
             }
         }
 
