@@ -27,6 +27,16 @@ namespace PiWebTray
         private DateTime _lastWriteUtc = DateTime.MinValue;
         private bool _paused;
         private bool _initialScrollDone;
+        // Incremental reader state: the normalized tail of the file and how many bytes
+        // of it have already been consumed. Re-reading the whole tail every second made
+        // a busy log with a filter re-split the whole buffer on each tick.
+        private string _tailText = "";
+        private long _readOffset = -1;
+        private string _appliedFilter = null;
+        // Identity of the file the offset belongs to. An append keeps both, a rotation
+        // (rename + new file) or an in-place rewrite changes at least one of them.
+        private DateTime _creationUtc = DateTime.MinValue;
+        private byte[] _headBytes;
 
         internal LogForm(string path, string title)
         {
@@ -177,6 +187,11 @@ namespace PiWebTray
                 {
                     _lastLength = -1;
                     _lastWriteUtc = DateTime.MinValue;
+                    _readOffset = -1;
+                    _tailText = "";
+                    _appliedFilter = null;
+                    _creationUtc = DateTime.MinValue;
+                    _headBytes = null;
                     if (force)
                     {
                         _text.Text = "";
@@ -199,53 +214,57 @@ namespace PiWebTray
                     firstLine = Math.Max(0, _text.GetLineFromCharIndex(firstChar));
                 }
 
-                string text;
-                using (FileStream stream = new FileStream(_path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
-                {
-                    if (!LogHost.HandleMatchesExpectedPath(stream, _path))
-                    {
-                        if (force) _text.Text = L.T("update.error.unsafePath");
-                        return;
-                    }
-                    // A hard link is another name for the same file. The writers
-                    // already reject one; a reader in an elevated tray must not
-                    // display a protected file through a planted hard link either.
-                    if (PathSafety.HasMultipleLinks(stream.SafeFileHandle))
-                    {
-                        if (force) _text.Text = L.T("update.error.unsafePath");
-                        return;
-                    }
-                    long start = Math.Max(0, stream.Length - TailBytes);
-                    stream.Seek(start, SeekOrigin.Begin);
-                    using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
-                    {
-                        text = reader.ReadToEnd();
-                    }
-                    if (start > 0) text = L.T("log.truncated") + Environment.NewLine + text;
-                }
-
-                // Older logs and the cmd 1>> fallback are LF-only. WinForms needs CRLF
-                // to lay out lines correctly, and normalizing also fixes mixed endings.
-                text = NormalizeLineEndings(text);
-
                 string filter = (_filter.Text ?? "").Trim();
-                if (filter.Length > 0) text = FilterLines(text, filter);
+                bool filterChanged = !string.Equals(filter, _appliedFilter, StringComparison.Ordinal);
 
-                _text.Text = text;
-                if (atBottom)
+                // Read only what was appended since the last refresh. A truncated or
+                // replaced file (log rotation) and the first read fall back to the tail.
+                bool reset;
+                string chunk = ReadAppended(newLength, info.CreationTimeUtc, out reset);
+                if (reset)
                 {
-                    ScrollToBottom();
+                    string tail = ReadTail();
+                    if (tail == null)
+                    {
+                        if (force) _text.Text = L.T("update.error.unsafePath");
+                        return;
+                    }
+                    _tailText = tail;
+                    _readOffset = newLength;
+                    _creationUtc = info.CreationTimeUtc;
+                    filterChanged = true;
                 }
                 else
                 {
-                    int lineCount = _text.GetLineFromCharIndex(_text.TextLength);
-                    if (firstLine > lineCount) firstLine = lineCount;
-                    int index = _text.GetFirstCharIndexFromLine(firstLine);
-                    if (index < 0) index = Math.Min(_text.TextLength, firstLine);
-                    _text.SelectionStart = Math.Min(index, _text.TextLength);
-                    _text.SelectionLength = 0;
-                    _text.ScrollToCaret();
+                    _readOffset = newLength;
+                    if (chunk.Length > 0)
+                        _tailText = CapTail(JoinChunk(_tailText, NormalizeLineEndings(chunk)));
                 }
+
+                // Appending to the control is much cheaper than rebuilding the text, so
+                // use that path while the view is unfiltered and scrolled to the end.
+                bool appendOnly = !filterChanged && filter.Length == 0 && atBottom
+                    && chunk.Length > 0;
+                if (appendOnly)
+                {
+                    _text.AppendText(NormalizeLineEndings(chunk));
+                    if (_text.TextLength > TailBytes)
+                    {
+                        // Keep the control bounded like the file tail; rare.
+                        _text.Text = _tailText;
+                        filterChanged = true;
+                    }
+                    ScrollToBottom();
+                }
+                if (!appendOnly || filterChanged)
+                {
+                    string text = filter.Length > 0 ? FilterLines(_tailText, filter) : _tailText;
+                    _text.Text = text;
+                    if (atBottom) ScrollToBottom();
+                    else RestoreLine(firstLine);
+                }
+
+                _appliedFilter = filter;
                 UpdateState();
                 _lastLength = newLength;
                 _lastWriteUtc = newWriteUtc;
@@ -254,6 +273,153 @@ namespace PiWebTray
             {
                 if (force) _text.Text = ex.Message;
             }
+        }
+
+        // Open the log through a verified handle: the path is user-writable and a
+        // planted link must not redirect this read.
+        private FileStream OpenVerified()
+        {
+            FileStream stream = null;
+            try
+            {
+                stream = new FileStream(_path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                if (!LogHost.HandleMatchesExpectedPath(stream, _path)
+                    || PathSafety.HasMultipleLinks(stream.SafeFileHandle))
+                {
+                    stream.Dispose();
+                    return null;
+                }
+                return stream;
+            }
+            catch (Exception)
+            {
+                if (stream != null) { try { stream.Dispose(); } catch (Exception) { } }
+                return null;
+            }
+        }
+
+        // Bytes appended since the last refresh. reset is set when the file shrank, was
+        // replaced, or was rewritten in place, and the caller must read the tail again.
+        private string ReadAppended(long length, DateTime creationUtc, out bool reset)
+        {
+            reset = false;
+            if (_readOffset < 0 || length < _readOffset
+                || (_creationUtc != DateTime.MinValue && creationUtc != _creationUtc))
+            {
+                reset = true;
+                return "";
+            }
+            if (length == _readOffset) return "";
+            using (FileStream stream = OpenVerified())
+            {
+                if (stream == null || stream.Length < _readOffset || !HeadMatches(stream))
+                {
+                    reset = true;
+                    return "";
+                }
+                stream.Seek(_readOffset, SeekOrigin.Begin);
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    return reader.ReadToEnd();
+                }
+            }
+        }
+
+        // The first bytes of a log never change unless the file was replaced or
+        // truncated and rewritten. Comparing them catches an in-place rewrite whose new
+        // content happens to be longer than the previous read offset.
+        private bool HeadMatches(FileStream stream)
+        {
+            byte[] head = ReadHead(stream);
+            if (head == null) return false;
+            byte[] expected = _headBytes;
+            if (expected == null) return true;
+            if (expected.Length != head.Length) return false;
+            for (int i = 0; i < head.Length; i++)
+            {
+                if (expected[i] != head[i]) return false;
+            }
+            return true;
+        }
+
+        private static byte[] ReadHead(FileStream stream)
+        {
+            try
+            {
+                long restore = stream.Position;
+                stream.Seek(0, SeekOrigin.Begin);
+                byte[] buffer = new byte[64];
+                int read = stream.Read(buffer, 0, buffer.Length);
+                stream.Seek(restore, SeekOrigin.Begin);
+                if (read <= 0) return new byte[0];
+                byte[] head = new byte[read];
+                Array.Copy(buffer, head, read);
+                return head;
+            }
+            catch (Exception)
+            {
+                return null;
+            }
+        }
+
+        // Last part of the log, normalized. Null means the path is not readable through
+        // a verified handle.
+        private string ReadTail()
+        {
+            using (FileStream stream = OpenVerified())
+            {
+                if (stream == null) return null;
+                long start = Math.Max(0, stream.Length - TailBytes);
+                // Capture the identity bytes before the reader takes (and later closes)
+                // the stream: StreamReader(Stream, Encoding, bool) does not leave it open.
+                _headBytes = ReadHead(stream);
+                stream.Seek(start, SeekOrigin.Begin);
+                string text;
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    text = reader.ReadToEnd();
+                }
+                text = NormalizeLineEndings(text);
+                if (start > 0) text = L.T("log.truncated") + Environment.NewLine + text;
+                return text;
+            }
+        }
+
+        // A chunk can start with the second half of a CRLF pair that was split between
+        // two reads; dropping it keeps the joined text free of blank lines.
+        private static string JoinChunk(string tail, string chunk)
+        {
+            if (string.IsNullOrEmpty(chunk)) return tail ?? "";
+            string head = tail ?? "";
+            if (head.Length > 0 && head[head.Length - 1] == (char)10
+                && (chunk[0] == (char)13 || chunk[0] == (char)10))
+            {
+                chunk = chunk.TrimStart((char)13, (char)10);
+            }
+            return head + chunk;
+        }
+
+        // Keep the buffered tail bounded, cutting at a line boundary when possible.
+        private static string CapTail(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return "";
+            if (text.Length <= TailBytes) return text;
+            int cut = text.Length - TailBytes;
+            int newline = text.IndexOf((char)10, cut);
+            if (newline >= 0 && newline + 1 < text.Length) cut = newline + 1;
+            return text.Substring(cut);
+        }
+
+        private void RestoreLine(int firstLine)
+        {
+            int lineCount = _text.GetLineFromCharIndex(_text.TextLength);
+            if (firstLine > lineCount) firstLine = lineCount;
+            int index = _text.GetFirstCharIndexFromLine(firstLine);
+            if (index < 0) index = Math.Min(_text.TextLength, firstLine);
+            _text.SelectionStart = Math.Min(index, _text.TextLength);
+            _text.SelectionLength = 0;
+            _text.ScrollToCaret();
         }
 
         // SelectionStart does not move when the user scrolls with the wheel or the

@@ -480,6 +480,14 @@ namespace PiWebTray
             _summary.Text = BuildSummary();
         }
 
+        // Refresh from the tray's own probe change. The probe and the owner check run on
+        // this window's background worker, so the tray's poll loop never blocks on them.
+        internal void RequestRefresh()
+        {
+            if (IsDisposed || _refreshing) return;
+            RefreshReport();
+        }
+
         private void RefreshReport()
         {
             if (_refreshing) return;

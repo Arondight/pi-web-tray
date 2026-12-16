@@ -705,6 +705,7 @@ namespace PiWebTray
             }
             catch (Exception ex)
             {
+                _checkForm = null;
                 _selfCheckRunning = false;
                 UpdateUi();
                 NotifyError(L.T("sc.title"), L.T("notify.selfCheckError", ex.Message));

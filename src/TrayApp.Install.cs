@@ -655,8 +655,8 @@ namespace PiWebTray
                     ? (depsMissing ? Phase.NeedsDeps : Phase.Stopped)
                     : Phase.Failed;
                 UpdateUi();
-                if (cancelled)
-                    NotifyWarning(L.T("install.cancelledTitle"), L.T("install.cancelledBody"));
+                // The user cancelled from the progress window; closing it was the
+                // feedback, so no "installation cancelled" balloon is needed.
                 if (restartService || pendingStart)
                     RestoreServiceAfterInstall(pendingStart && pendingStartOpen);
                 return;
@@ -681,7 +681,6 @@ namespace PiWebTray
                 bool depsMissing = _probe == null || !_probe.Ready;
                 _phase = depsMissing ? Phase.NeedsDeps : Phase.Stopped;
                 UpdateUi();
-                NotifyWarning(L.T("install.cancelledTitle"), L.T("install.cancelledBody"));
                 if (restartService || pendingStart)
                     RestoreServiceAfterInstall(pendingStart && pendingStartOpen);
             }

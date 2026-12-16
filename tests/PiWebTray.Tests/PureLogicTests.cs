@@ -1873,6 +1873,20 @@ namespace PiWebTray
 
         private static void StateMachineTests()
         {
+            // A report window can finish its own probe after the tray already re-probed;
+            // only a strictly newer result may replace the applied one.
+            ProbeResult newer = new ProbeResult();
+            newer.DetectedAt = new DateTime(2026, 1, 1, 12, 0, 10, DateTimeKind.Utc);
+            ProbeResult older = new ProbeResult();
+            older.DetectedAt = new DateTime(2026, 1, 1, 12, 0, 5, DateTimeKind.Utc);
+            Check("an older probe result is rejected", TrayApp.IsStaleProbe(older, newer));
+            Check("a newer probe result is applied", !TrayApp.IsStaleProbe(newer, older));
+            Check("an identical probe result is not rejected", !TrayApp.IsStaleProbe(newer, newer));
+            Check("an un-stamped result is never rejected",
+                !TrayApp.IsStaleProbe(new ProbeResult(), newer));
+            Check("a probe with no current result is applied",
+                !TrayApp.IsStaleProbe(newer, null));
+
             // PhaseTrace is a bounded, ordered audit trail of phase transitions.
             PhaseTrace trace = new PhaseTrace(3);
             Check("empty trace has no entries", trace.Snapshot().Length == 0);

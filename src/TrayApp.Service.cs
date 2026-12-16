@@ -1016,9 +1016,33 @@ namespace PiWebTray
             return true;
         }
 
+        // A report window probes on its own thread. When it finishes after the tray has
+        // already re-probed (for example an install completed meanwhile), applying it
+        // would roll the state back, so it is ignored. A result without a timestamp
+        // (constructed by a test or an older caller) is always accepted.
+        internal static bool IsStaleProbe(ProbeResult candidate, ProbeResult current)
+        {
+            if (candidate == null || current == null) return false;
+            if (candidate.DetectedAt == DateTime.MinValue
+                || current.DetectedAt == DateTime.MinValue) return false;
+            return candidate.DetectedAt < current.DetectedAt;
+        }
+
         private void ApplyProbeResult(ProbeResult result)
         {
             if (result == null) return;
+            if (IsStaleProbe(result, _probe))
+            {
+                try
+                {
+                    Updater.AppendLog(_config.UpdateLogFile,
+                        "ignored an older environment probe result");
+                }
+                catch (Exception)
+                {
+                }
+                return;
+            }
             if (ElevatedInstallUnsafe())
             {
                 _phase = Phase.Failed;
@@ -1036,6 +1060,14 @@ namespace PiWebTray
             _nodePresenceKnown = true;
             _nodePresent = result.NodeFound;
             bool versionMismatch = Installer.NeedsPiWebVersionInstall(result, _config);
+
+            // Keep an open report window in step with this probe; it refreshes on its
+            // own background thread, so the poll loop is not blocked here.
+            CheckForm report = _checkForm;
+            if (report != null && !report.IsDisposed)
+            {
+                try { report.RequestRefresh(); } catch (Exception) { }
+            }
 
             // A successful self-check or settings refresh must clear stale
             // NotifyWarningOnce keys, otherwise a later missing dependency with the

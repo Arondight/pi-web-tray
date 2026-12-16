@@ -25,6 +25,11 @@ namespace PiWebTray
     {
         internal const string NodeMinimum = "22.19.0";
 
+        // When this result was produced. ApplyProbeResult refuses a result that is older
+        // than the one already applied, so a report window that finishes its own probe
+        // late cannot roll the tray back to an earlier view.
+        internal DateTime DetectedAt = DateTime.MinValue;
+
         internal bool NodeFound;
         internal bool NodeRunnable;
         internal string NodePath = "";
@@ -167,6 +172,7 @@ namespace PiWebTray
 
             ApplyInstallTag(result, config);
 
+            result.DetectedAt = DateTime.UtcNow;
             return result;
         }
 

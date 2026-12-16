@@ -763,8 +763,8 @@ namespace PiWebTray
             if (_updateForm != null) return;
             _updateForm = new UpdateForm(CancelUpdate);
             _updateForm.FormClosed += delegate { _updateForm = null; };
-            _updateForm.Show();
-            _updateForm.Activate();
+            // Modeless, like the other tray windows; bring it to the front once.
+            ShowModeless(_updateForm);
         }
 
         private void CloseUpdateForm()
@@ -788,7 +788,8 @@ namespace PiWebTray
             lock (_updateLock) cancellation = _updateCancellation;
             if (cancellation != null) cancellation.Cancel();
             EndUpdate();
-            NotifyWarning(L.T("update.cancelledTitle"), L.T("update.cancelledBody"));
+            // The user closed the window themselves; a second "cancelled" balloon
+            // only repeats what they just did.
         }
 
         private void ShowUpdateError(string title, string body)

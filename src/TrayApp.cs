@@ -14,6 +14,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
@@ -555,7 +556,18 @@ namespace PiWebTray
             // Re-read the real system state whenever the menu opens (cached, so the menu stays responsive).
             // Keep refreshing the stateful items while the menu remains open, because
             // task creation/removal and permission checks finish asynchronously.
-            _menu.Opening += delegate { UpdateAutostartItems(); };
+            // While a native message box is asking for an answer the menu is temporarily
+            // disabled: starting another action there can stack a second prompt and leave
+            // the first one unclickable. It opens again as soon as the prompt closes.
+            _menu.Opening += delegate (object sender, CancelEventArgs e)
+            {
+                if (_exiting || _modalDepth > 0)
+                {
+                    e.Cancel = true;
+                    return;
+                }
+                UpdateAutostartItems();
+            };
             _menu.Opened += delegate { _menuOpen = true; UpdateAutostartItems(); };
             _menu.Closed += delegate { _menuOpen = false; };
 

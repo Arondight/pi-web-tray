@@ -289,6 +289,35 @@ namespace PiWebTray
             ExitThread();
         }
 
+        // Both exit paths pump messages while the service stops (up to 45 s). Tray
+        // windows must not stay interactive against a state machine that is leaving:
+        // saving settings or starting an action there would act on a dying instance.
+        private void CloseTrayWindows()
+        {
+            SettingsForm settings = _settingsForm;
+            _settingsForm = null;
+            if (settings != null) { try { settings.Close(); } catch (Exception) { } }
+
+            AboutForm about = _aboutForm;
+            _aboutForm = null;
+            if (about != null) { try { about.Close(); } catch (Exception) { } }
+
+            CheckForm check = _checkForm;
+            _checkForm = null;
+            if (check != null) { try { check.Close(); } catch (Exception) { } }
+
+            AdminAutostartWarningForm warning = _adminWarningForm;
+            _adminWarningForm = null;
+            if (warning != null) { try { warning.Close(); } catch (Exception) { } }
+
+            LogForm[] logs = _logForms.ToArray();
+            _logForms.Clear();
+            foreach (LogForm log in logs)
+            {
+                try { log.Close(); } catch (Exception) { }
+            }
+        }
+
         // Both exit paths pump messages while they wait. Hide the tray and disable
         // the menu before that wait so a queued click cannot start an action against
         // a process that is already leaving.
@@ -298,6 +327,7 @@ namespace PiWebTray
             try { _timer.Stop(); } catch (Exception) { }
             try { _tray.Visible = false; } catch (Exception) { }
             try { _menu.Enabled = false; } catch (Exception) { }
+            try { CloseTrayWindows(); } catch (Exception) { }
         }
 
         // Undo BeginExitUi when the final update handoff could not be confirmed.
