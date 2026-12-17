@@ -254,6 +254,8 @@ namespace PiWebTray
             bool autostartBusy = AutostartBusy() || _autostartSyncing
                 || Autostart.RepairRunning;
             bool busy = serviceBusy || updateBusy || autostartBusy || NetworkOperationBusy();
+            SettingsForm settingsForm = _settingsForm;
+            if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.SetBusy(SettingsBusy());
             bool running = _phase == Phase.Running || _phase == Phase.RunningUnverified;
             bool portConflict = _phase == Phase.PortConflict;
             bool versionMismatch = _probe != null
@@ -602,6 +604,20 @@ namespace PiWebTray
             }
         }
 
+        private bool SettingsBusy()
+        {
+            return _exiting || _updateStage == UpdateStage.Applying
+                || IsServiceActionInProgress() || _phase == Phase.Checking
+                || UpdateBusy() || NetworkOperationBusy()
+                || AutostartOperationBusy() || _autostartSyncing
+                || _stopWorkerRunning;
+        }
+
+        private bool CanSaveSettingsNow()
+        {
+            return !SettingsBusy() && !ForeignUpdateBusy();
+        }
+
         private void ShowSettings()
         {
             if (_exiting) return;
@@ -645,6 +661,13 @@ namespace PiWebTray
                 TrackedServerAlive(), needOwnerProbe);
 
             SettingsForm form = new SettingsForm(_config, allowPortChange, _elevated);
+            form.CanSave = CanSaveSettingsNow;
+            form.SetModal = delegate (bool opening)
+            {
+                if (opening) BeginModal();
+                else EndModal();
+            };
+            form.SetBusy(SettingsBusy());
             _settingsForm = form;
             if (needOwnerProbe)
             {
@@ -764,33 +787,44 @@ namespace PiWebTray
                     RestartTray();
                     return;
                 }
-                if (!portRejected)
+                // Turning Pi installation on/off or changing an exact
+                // InstallTag changes readiness without changing the installed
+                // packages. Refresh the cached probe even when the port part of
+                // this save was rejected; the other settings were still written.
+                bool readinessChanged = _config.InstallPi != installPiBefore
+                    || !string.Equals(_config.InstallTag, installTagBefore,
+                        StringComparison.Ordinal);
+                if (readinessChanged && !IsServiceActionInProgress())
                 {
-                    // Turning Pi installation on/off or changing an exact
-                    // InstallTag changes readiness without changing the
-                    // installed packages. Refresh the cached probe.
-                    bool readinessChanged = _config.InstallPi != installPiBefore
-                        || !string.Equals(_config.InstallTag, installTagBefore,
-                            StringComparison.Ordinal);
-                    if (readinessChanged && !IsServiceActionInProgress())
+                    if (_probe == null)
                     {
-                        if (_probe == null)
-                        {
-                            BeginEnvironmentCheck(false, false);
-                        }
-                        else
-                        {
-                            _probe.PiCliRequired = _config.InstallPi;
-                            EnvironmentProbe.ApplyInstallTag(_probe, _config);
-                            ApplyProbeResult(_probe);
-                        }
+                        BeginEnvironmentCheck(false, false);
                     }
-                    Notify(L.T("settings.savedTitle"), L.T("settings.savedBody"));
+                    else
+                    {
+                        _probe.PiCliRequired = _config.InstallPi;
+                        EnvironmentProbe.ApplyInstallTag(_probe, _config);
+                        ApplyProbeResult(_probe);
+                    }
                 }
+                if (!portRejected)
+                    Notify(L.T("settings.savedTitle"), L.T("settings.savedBody"));
             };
+
+            if (_exiting) return;
+            if (_updateStage == UpdateStage.Applying)
+            {
+                // Saving raced the start of the apply phase (for example an
+                // automatic check ticked between FormClosed and this deferred
+                // action). Do not change the port under the helper's restart.
+                revertPort();
+                finishSave(true);
+                return;
+            }
+
             if (_config.Port != previousPort)
             {
-                // The state can change while the modal dialog is open (for example
+                // The state can change while the settings window is open (for example
                 // an auto-restart or a start signal). Never adopt a new port while
                 // the service this tray started may still own the old one. A foreign
                 // program on the old port must not block the configuration change:

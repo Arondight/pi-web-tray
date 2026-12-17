@@ -59,6 +59,15 @@ namespace PiWebTray
                 return false;
             }
 
+            // A firewall/UAC operation owns the installation lock and may be midway
+            // through updating the network rule and the ini. Refuse to exit under it.
+            if (NetworkOperationBusy() && !_exitForUpdateApply)
+            {
+                NotifyWarning(L.T("notify.networkBusyTitle"),
+                    L.T("notify.networkBusyBody"));
+                return false;
+            }
+
             // The updater calls ExitApp only after its helper has been started. Any other
             // update stage can still be abandoned, but the user should confirm it.
             if (UpdateBusy() && _updateStage != UpdateStage.Applying)
@@ -216,6 +225,10 @@ namespace PiWebTray
                 // the removed gate instead of replacing files behind our back.
                 _exitForUpdateApply = false;
                 CancelExitUi();
+                // Best effort: tell the waiting helper to give up even though the
+                // confirmation gate could not be written. Otherwise it holds the
+                // update lock for the full 120 s timeout and blocks service recovery.
+                CancelUpdateHelperGate();
                 try
                 {
                     Updater.AppendLog(_config.UpdateLogFile,
@@ -262,6 +275,12 @@ namespace PiWebTray
             {
                 NotifyWarning(L.T("notify.autostartTitle"),
                     L.T("notify.autostartBusyBody"));
+                return;
+            }
+            if (NetworkOperationBusy())
+            {
+                NotifyWarning(L.T("notify.networkBusyTitle"),
+                    L.T("notify.networkBusyBody"));
                 return;
             }
             BeginExitUi();
@@ -316,6 +335,10 @@ namespace PiWebTray
             {
                 try { log.Close(); } catch (Exception) { }
             }
+
+            // A progress window must not stay clickable while the exit is waiting
+            // for the service/stop worker. Install/update state is cleared in Cleanup.
+            CloseUpdateForm();
         }
 
         // Both exit paths pump messages while they wait. Hide the tray and disable

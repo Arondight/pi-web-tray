@@ -26,6 +26,23 @@ namespace PiWebTray
         private bool _refreshing;
         private bool _userResized;
         private readonly bool _refreshOnShown;
+        // Supplied by the tray so a native prompt opened by this modeless form is
+        // registered with the tray's modal guard.
+        internal Action<bool> SetModal;
+
+        private void EnterModal()
+        {
+            Action<bool> handler = SetModal;
+            if (handler == null) return;
+            try { handler(true); } catch (Exception) { }
+        }
+
+        private void LeaveModal()
+        {
+            Action<bool> handler = SetModal;
+            if (handler == null) return;
+            try { handler(false); } catch (Exception) { }
+        }
 
         internal CheckForm(Config config, ProbeResult probe, bool elevated)
             : this(config, probe, elevated, false)
@@ -420,6 +437,7 @@ namespace PiWebTray
 
         private void ShowWorkerStartError(Exception ex)
         {
+            EnterModal();
             try
             {
                 MessageBox.Show(this, L.T("notify.selfCheckError", ex.Message),
@@ -427,6 +445,10 @@ namespace PiWebTray
             }
             catch (Exception)
             {
+            }
+            finally
+            {
+                LeaveModal();
             }
         }
 
@@ -539,11 +561,19 @@ namespace PiWebTray
                             if (result == null)
                             {
                                 _summary.Text = BuildSummary();
-                                MessageBox.Show(this,
-                                    L.T("notify.selfCheckError", error ?? ""),
-                                    L.T("sc.title"),
-                                    MessageBoxButtons.OK,
-                                    MessageBoxIcon.Warning);
+                                EnterModal();
+                                try
+                                {
+                                    MessageBox.Show(this,
+                                        L.T("notify.selfCheckError", error ?? ""),
+                                        L.T("sc.title"),
+                                        MessageBoxButtons.OK,
+                                        MessageBoxIcon.Warning);
+                                }
+                                finally
+                                {
+                                    LeaveModal();
+                                }
                                 return;
                             }
 

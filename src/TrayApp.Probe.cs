@@ -169,12 +169,18 @@ namespace PiWebTray
             // during an update could race with the helper that replaces the executable.
             if (UpdateBusy()) return;
             if (_nodePromptOpen) return;
-            if (Interlocked.Exchange(ref _nodePresenceChanged, 0) == 0) return;
+            // Keep a pending change until the running environment probe finishes;
+            // otherwise a Node.js installation that completes during the probe is lost.
+            if (_phase == Phase.Checking) return;
             if (_exiting) return;
-
-            RefreshNodeHealth();
-            UpdateUi();
-            if (_nodePresent && _phase == Phase.NeedsNode)
+            bool changed = Interlocked.Exchange(ref _nodePresenceChanged, 0) != 0;
+            if (changed)
+            {
+                RefreshNodeHealth();
+                UpdateUi();
+            }
+            if (!_nodePresent) return;
+            if (changed && _phase == Phase.NeedsNode)
             {
                 if (!_nodePresenceNotified)
                 {
@@ -185,23 +191,32 @@ namespace PiWebTray
                 // Do not install dependencies behind the user's back after they
                 // installed Node.js themselves. Refresh the state and wait for an
                 // explicit install/update menu action.
+                _nodeReprobePending = false;
                 BeginEnvironmentCheck(_autoStartService, _initialOpenBrowser, 0, true);
+                return;
             }
-            else if (_nodePresent && _phase == Phase.Running)
+            if (_phase == Phase.Running)
             {
                 // A live service keeps working with the already-loaded Node.js.
                 // Do not put it into Checking just to refresh paths; re-probe
                 // before the next start instead.
-                _nodeProbeStale = true;
+                if (changed) _nodeProbeStale = true;
+                return;
             }
-            else if (_nodePresent && _phase != Phase.Checking
-                && DateTime.Now - _lastNodeReprobeAt > TimeSpan.FromSeconds(30))
+            if (!changed && !_nodeReprobePending) return;
+            if (DateTime.Now - _lastNodeReprobeAt > TimeSpan.FromSeconds(30))
             {
                 // A present fingerprint can change without disappearing (Node.js
                 // upgrade/reinstall or a different npm prefix). Refresh the cached
                 // NodePath/PiWebScript while the service is not running.
+                _nodeReprobePending = false;
                 _lastNodeReprobeAt = DateTime.Now;
                 BeginEnvironmentCheck(false, false, 0, true);
+            }
+            else
+            {
+                // Keep the change pending until the throttle window passes.
+                _nodeReprobePending = true;
             }
         }
 
@@ -372,11 +387,15 @@ namespace PiWebTray
                         _installAfterCheckOpen = false;
                     }
                 }
-                else if (_probe == null)
+                else if (_probe == null || _phase == Phase.Checking)
                 {
                     bool busy;
                     lock (_checkLock) busy = _checkRunning || _checkDone;
-                    if (!busy)
+                    if (busy) return;
+                    // A probe started for this install is still pending (or a check was
+                    // interrupted); wait for the fresh result instead of consuming the
+                    // request with the previous probe's Node/npm paths.
+                    if (_probe == null || _phase == Phase.Checking)
                         BeginEnvironmentCheck(installAfterCheckStart, installAfterCheckOpen);
                     return;
                 }
@@ -475,9 +494,26 @@ namespace PiWebTray
                 return;
             }
 
+            if (IsStaleProbe(result, _probe))
+            {
+                try
+                {
+                    Updater.AppendLog(_config.UpdateLogFile,
+                        "ignored an older environment check result");
+                }
+                catch (Exception)
+                {
+                }
+                // The newer probe already owns the dependency state. Preserve an
+                // explicit start request that was queued behind this check.
+                if (thenStart) StartServer(openBrowser);
+                return;
+            }
+
             bool firstCheck = _firstCheck;
 
             _probe = result;
+            RefreshOpenReport();
             // Keep NodePath as the user's configured value. The effective executable
             // discovered by the probe is used for starting/stopping the service and
             // must not be persisted by the settings dialog as an explicit override.
@@ -689,6 +725,11 @@ namespace PiWebTray
                 // while the user opens another window or uses the menu.
                 ProbeResult initial = _probe ?? new ProbeResult();
                 CheckForm form = new CheckForm(_config, initial, _elevated, true);
+                form.SetModal = delegate (bool opening)
+                {
+                    if (opening) BeginModal();
+                    else EndModal();
+                };
                 _checkForm = form;
                 form.FormClosed += delegate
                 {

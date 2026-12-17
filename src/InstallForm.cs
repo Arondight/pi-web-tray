@@ -173,7 +173,7 @@ namespace PiWebTray
             }
             _cancel.Enabled = false;
             _cancel.Text = L.T("install.cancelling");
-            Installer.Abort();
+            Installer.Abort(false);
         }
 
         protected override void OnFormClosing(FormClosingEventArgs e)

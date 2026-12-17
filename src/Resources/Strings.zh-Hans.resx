@@ -405,6 +405,12 @@
   <data name="notify.autostartBusyBody" xml:space="preserve">
     <value>开机自启动更新或权限修复仍在进行中。请在完成后重试。</value>
   </data>
+  <data name="notify.networkBusyTitle" xml:space="preserve">
+    <value>网络访问设置正在更新</value>
+  </data>
+  <data name="notify.networkBusyBody" xml:space="preserve">
+    <value>请等待防火墙或网络访问操作完成后再退出。</value>
+  </data>
   <data name="notify.autostartFailed" xml:space="preserve">
     <value>开机自启动：设置失败</value>
   </data>
@@ -928,6 +934,9 @@
   <data name="update.error.startHelper" xml:space="preserve">
     <value>无法启动更新助手。</value>
   </data>
+  <data name="update.error.helperFailed" xml:space="preserve">
+    <value>更新助手在就绪前报告了错误。详情请查看 update.log。</value>
+  </data>
   <data name="update.error.elevationCancelled" xml:space="preserve">
     <value>更新此安装需要管理员权限。</value>
   </data>
@@ -1177,6 +1186,9 @@
   <data name="settings.saveFailed" xml:space="preserve">
     <value>无法保存配置文件。</value>
   </data>
+  <data name="settings.busyBody" xml:space="preserve">
+    <value>另一项操作正在进行中。请等待完成后再保存设置。</value>
+  </data>
   <data name="settings.langAuto" xml:space="preserve">
     <value>自动（跟随 Windows）</value>
   </data>
@@ -1315,9 +1327,6 @@
   <data name="install.cancelling" xml:space="preserve">
     <value>正在取消...</value>
   </data>
-  <data name="install.cancelledTitle" xml:space="preserve">
-    <value>安装已取消</value>
-  </data>
   <data name="install.cancelledBody" xml:space="preserve">
     <value>依赖安装已取消。请从菜单重试。</value>
   </data>
@@ -1395,12 +1404,6 @@
   </data>
   <data name="update.cancelling" xml:space="preserve">
     <value>正在取消...</value>
-  </data>
-  <data name="update.cancelledTitle" xml:space="preserve">
-    <value>更新已取消</value>
-  </data>
-  <data name="update.cancelledBody" xml:space="preserve">
-    <value>更新已取消。</value>
   </data>
   <data name="update.startAfterFailureBody" xml:space="preserve">
     <value>更新未能完成。现在启动程序吗？</value>

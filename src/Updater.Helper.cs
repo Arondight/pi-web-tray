@@ -158,20 +158,24 @@ namespace PiWebTray
                 // before it waits for this process to exit. A named object avoids
                 // letting an elevated helper create a file through a planted link.
                 string readyEventName = HelperReadyEventName(staging);
-                if (string.IsNullOrEmpty(readyEventName))
+                string failedEventName = HelperFailedEventName(staging);
+                if (string.IsNullOrEmpty(readyEventName) || string.IsNullOrEmpty(failedEventName))
                 {
                     error = L.T("update.error.unsafePath");
-                    AppendLog(logPath, "cannot derive helper ready event name");
+                    AppendLog(logPath, "cannot derive helper event name");
                     return false;
                 }
                 bool eventCreated;
+                bool failedEventCreated;
                 using (EventWaitHandle readyEvent = new EventWaitHandle(false,
                     EventResetMode.AutoReset, readyEventName, out eventCreated))
+                using (EventWaitHandle failedEvent = new EventWaitHandle(false,
+                    EventResetMode.AutoReset, failedEventName, out failedEventCreated))
                 {
-                    if (!eventCreated)
+                    if (!eventCreated || !failedEventCreated)
                     {
                         error = L.T("update.error.startHelper");
-                        AppendLog(logPath, "helper ready event already exists");
+                        AppendLog(logPath, "helper ready/failure event already exists");
                         return false;
                     }
 
@@ -184,30 +188,48 @@ namespace PiWebTray
                             AppendLog(logPath, "elevation cancelled");
                             return false;
                         }
-                        if (!readyEvent.WaitOne(30000))
-                        {
-                            error = L.T("update.error.startHelper");
-                            AppendLog(logPath, "helper did not report ready after elevation");
-                            return false;
-                        }
-                        return true;
                     }
-
-                    using (Process helperProcess = Sys.StartHidden(helper, arguments, Sys.SystemDirectory))
+                    else
                     {
+                        Process helperProcess = Sys.StartHidden(helper, arguments, Sys.SystemDirectory);
                         if (helperProcess == null)
                         {
                             error = L.T("update.error.startHelper");
                             return false;
                         }
+                        try
+                        {
+                            int outcome = WaitForHelperStart(helperProcess, readyEvent, failedEvent, 30000);
+                            if (outcome == 0) return true;
+                            if (outcome == 1)
+                            {
+                                error = L.T("update.error.helperFailed");
+                                AppendLog(logPath, "helper reported an error before it was ready");
+                                return false;
+                            }
+                            error = L.T("update.error.startHelper");
+                            AppendLog(logPath, outcome == 2
+                                ? "helper exited before it reported ready"
+                                : "helper did not report ready");
+                            return false;
+                        }
+                        finally
+                        {
+                            try { helperProcess.Dispose(); } catch (Exception) { }
+                        }
                     }
-                    if (!readyEvent.WaitOne(30000))
+
+                    int waitOutcome = WaitForHelperStart(null, readyEvent, failedEvent, 30000);
+                    if (waitOutcome == 0) return true;
+                    if (waitOutcome == 1)
                     {
-                        error = L.T("update.error.startHelper");
-                        AppendLog(logPath, "helper did not report ready");
+                        error = L.T("update.error.helperFailed");
+                        AppendLog(logPath, "helper reported an error before it was ready");
                         return false;
                     }
-                    return true;
+                    error = L.T("update.error.startHelper");
+                    AppendLog(logPath, "helper did not report ready after elevation");
+                    return false;
                 }
             }
             catch (Exception ex)
@@ -225,13 +247,23 @@ namespace PiWebTray
         // reparse point planted in the user-writable update directory.
         private static string HelperReadyEventName(string staging)
         {
+            return HelperEventName(staging, "PiWebTrayHelperReady");
+        }
+
+        private static string HelperFailedEventName(string staging)
+        {
+            return HelperEventName(staging, "PiWebTrayHelperFailed");
+        }
+
+        private static string HelperEventName(string staging, string prefix)
+        {
             try
             {
                 string full = Path.GetFullPath(staging).ToLowerInvariant();
                 using (SHA256 hash = SHA256.Create())
                 {
                     byte[] bytes = hash.ComputeHash(Encoding.UTF8.GetBytes(full));
-                    StringBuilder name = new StringBuilder(@"Local\PiWebTrayHelperReady-");
+                    StringBuilder name = new StringBuilder(@"Local\" + prefix + "-");
                     for (int i = 0; i < 16; i++)
                         name.Append(bytes[i].ToString("x2", CultureInfo.InvariantCulture));
                     return name.ToString();
@@ -241,6 +273,64 @@ namespace PiWebTray
             {
                 return "";
             }
+        }
+
+        private static int WaitForHelperStart(Process helperProcess, EventWaitHandle readyEvent,
+            EventWaitHandle failedEvent, int timeoutMs)
+        {
+            WaitHandle[] handles = new WaitHandle[] { readyEvent, failedEvent };
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (true)
+            {
+                long remaining = (long)(deadline - DateTime.UtcNow).TotalMilliseconds;
+                if (remaining <= 0) return 3;
+                int wait = (int)Math.Min(250L, Math.Max(1L, remaining));
+                int index;
+                try { index = WaitHandle.WaitAny(handles, wait); }
+                catch (Exception) { return 3; }
+                if (index == 0) return 0;
+                if (index == 1) return 1;
+                if (helperProcess != null)
+                {
+                    try
+                    {
+                        if (helperProcess.HasExited) return 2;
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+
+        private static bool SignalHelperFailed(string staging)
+        {
+            string eventName = HelperFailedEventName(staging);
+            if (string.IsNullOrEmpty(eventName)) return false;
+            try
+            {
+                using (EventWaitHandle failedEvent = EventWaitHandle.OpenExisting(eventName))
+                {
+                    failedEvent.Set();
+                    return true;
+                }
+            }
+            catch (Exception)
+            {
+                return false;
+            }
+        }
+
+        // A failure before the ready handshake must wake the waiting tray instead of
+        // blocking on a message box first (the tray would wait 30 s and show a second
+        // error). Only a directly launched helper shows the dialog.
+        private static int AbortBeforeReady(string staging, int parentPid, string logPath,
+            string logLine, string title, string body)
+        {
+            if (!string.IsNullOrEmpty(logLine)) AppendLog(logPath, logLine);
+            if (parentPid > 0 && SignalHelperFailed(staging)) return 1;
+            MessageBox.Show(body, title, MessageBoxButtons.OK, MessageBoxIcon.Error);
+            return 1;
         }
 
         private static bool SignalHelperReady(string staging, string logPath)
@@ -356,6 +446,8 @@ namespace PiWebTray
             // some other directory.
             if (!PathSafety.SameDirectory(helperDirectory, targetDirectory))
             {
+                // Do not write logPath before the target directory is verified.
+                if (parentPid > 0 && SignalHelperFailed(staging)) return 1;
                 MessageBox.Show(L.T("update.error.notInstallation"), L.T("update.applyFailedTitle"),
                     MessageBoxButtons.OK, MessageBoxIcon.Error);
                 return 1;
@@ -363,9 +455,8 @@ namespace PiWebTray
 
             if (!Directory.Exists(target))
             {
-                MessageBox.Show(L.T("update.error.targetMissing"), L.T("update.applyFailedTitle"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return 1;
+                return AbortBeforeReady(staging, parentPid, logPath, "target directory missing",
+                    L.T("update.applyFailedTitle"), L.T("update.error.targetMissing"));
             }
 
             // Defense in depth: Apply can also be invoked directly. Never let an
@@ -375,10 +466,9 @@ namespace PiWebTray
             string targetExecutable = Path.Combine(target, "pi-web-tray.exe");
             if (Elevation.IsElevated() && Autostart.IsUserWritableInstall(targetExecutable))
             {
-                AppendLog(logPath, "elevated apply refused for a user-writable installation: " + target);
-                MessageBox.Show(L.T("update.error.writableInstall"), L.T("update.applyFailedTitle"),
-                    MessageBoxButtons.OK, MessageBoxIcon.Error);
-                return 1;
+                return AbortBeforeReady(staging, parentPid, logPath,
+                    "elevated apply refused for a user-writable installation: " + target,
+                    L.T("update.applyFailedTitle"), L.T("update.error.writableInstall"));
             }
 
             // The log path is validated as a fixed update.log under dataDir or target
@@ -398,6 +488,9 @@ namespace PiWebTray
                 if (updateLock == null)
                 {
                     AppendLog(logPath, "another update is already applying to this installation");
+                    // The parent tray is still alive and waiting for ready/failed; let it
+                    // report the failure instead of blocking on a helper dialog.
+                    if (parentPid > 0 && SignalHelperFailed(staging)) return 1;
                     MessageBox.Show(L.T("update.error.busy"), L.T("update.applyFailedTitle"),
                         MessageBoxButtons.OK, MessageBoxIcon.Error);
                     // The tray that launched this helper has already exited. Do not
@@ -415,16 +508,20 @@ namespace PiWebTray
                     string readyReason;
                     if (!EnsureTargetInstallation(target, logPath, out readyReason))
                     {
-                        AppendLog(logPath, "target validation failed: " + readyReason);
-                        MessageBox.Show(Directory.Exists(target)
-                                ? L.T("update.error.notInstallation")
-                                : L.T("update.error.targetMissing"),
+                        return AbortBeforeReady(staging, parentPid, logPath,
+                            "target validation failed: " + readyReason,
                             L.T("update.applyFailedTitle"),
-                            MessageBoxButtons.OK, MessageBoxIcon.Error);
-                        return 1;
+                            Directory.Exists(target)
+                                ? L.T("update.error.notInstallation")
+                                : L.T("update.error.targetMissing"));
                     }
                     if (parentPid > 0 && !SignalHelperReady(staging, logPath))
                     {
+                        if (SignalHelperFailed(staging))
+                        {
+                            AppendLog(logPath, "could not signal helper ready event");
+                            return 1;
+                        }
                         MessageBox.Show(L.T("update.error.startHelper"),
                             L.T("update.applyFailedTitle"),
                             MessageBoxButtons.OK, MessageBoxIcon.Error);

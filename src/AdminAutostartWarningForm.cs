@@ -101,6 +101,8 @@ namespace PiWebTray
 
             _close = CreateButton(L.T("check.close"));
             _close.DialogResult = DialogResult.Cancel;
+            // The form is shown modeless; a DialogResult alone does not close it.
+            _close.Click += delegate { Close(); };
 
             // FlowDirection is RightToLeft: the first control is rightmost.
             buttons.Controls.Add(_close);

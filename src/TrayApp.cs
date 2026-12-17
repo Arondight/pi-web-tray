@@ -325,6 +325,7 @@ namespace PiWebTray
         private bool _nodeWatching;
         private bool _nodePresenceNotified;
         private bool _nodeMissingNotified;
+        private bool _nodeReprobePending;
         private int _nodePresenceChanged;
         private readonly NodePresenceState _nodePresenceState = new NodePresenceState();
         private volatile bool _nodePresent;

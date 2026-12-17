@@ -1041,6 +1041,18 @@ namespace PiWebTray
             return candidate.DetectedAt < current.DetectedAt;
         }
 
+        // Refresh an open report window whenever the tray applies a newer probe. The
+        // report probes again on its own background thread, so the poll loop does not
+        // block and a late report result is still rejected by IsStaleProbe.
+        private void RefreshOpenReport()
+        {
+            CheckForm report = _checkForm;
+            if (report != null && !report.IsDisposed)
+            {
+                try { report.RequestRefresh(); } catch (Exception) { }
+            }
+        }
+
         private void ApplyProbeResult(ProbeResult result)
         {
             if (result == null) return;
@@ -1076,11 +1088,7 @@ namespace PiWebTray
 
             // Keep an open report window in step with this probe; it refreshes on its
             // own background thread, so the poll loop is not blocked here.
-            CheckForm report = _checkForm;
-            if (report != null && !report.IsDisposed)
-            {
-                try { report.RequestRefresh(); } catch (Exception) { }
-            }
+            RefreshOpenReport();
 
             // A successful self-check or settings refresh must clear stale
             // NotifyWarningOnce keys, otherwise a later missing dependency with the

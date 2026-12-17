@@ -139,6 +139,9 @@ namespace PiWebTray
         internal static ProbeResult Detect(Config config)
         {
             ProbeResult result = new ProbeResult();
+            // Record when this snapshot started, not when it finished: two overlapping
+            // probes can finish in the opposite order of their observations.
+            result.DetectedAt = DateTime.UtcNow;
 
             DetectNode(config, result);
             DetectNpm(config, result);
@@ -172,7 +175,6 @@ namespace PiWebTray
 
             ApplyInstallTag(result, config);
 
-            result.DetectedAt = DateTime.UtcNow;
             return result;
         }
 

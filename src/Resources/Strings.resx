@@ -405,6 +405,12 @@ Exit anyway?</value>
   <data name="notify.autostartBusyBody" xml:space="preserve">
     <value>A start-at-login update or permission repair is still running. Try again when it finishes.</value>
   </data>
+  <data name="notify.networkBusyTitle" xml:space="preserve">
+    <value>Network access change in progress</value>
+  </data>
+  <data name="notify.networkBusyBody" xml:space="preserve">
+    <value>Wait for the firewall or network access operation to finish before exiting.</value>
+  </data>
   <data name="notify.autostartFailed" xml:space="preserve">
     <value>Start at login: update failed</value>
   </data>
@@ -928,6 +934,9 @@ See {1} for details.</value>
   <data name="update.error.startHelper" xml:space="preserve">
     <value>The update helper could not be started.</value>
   </data>
+  <data name="update.error.helperFailed" xml:space="preserve">
+    <value>The update helper reported an error before it was ready. See update.log for details.</value>
+  </data>
   <data name="update.error.elevationCancelled" xml:space="preserve">
     <value>Administrator mode permission is required to update this installation.</value>
   </data>
@@ -1177,6 +1186,9 @@ See {1} for details.</value>
   <data name="settings.saveFailed" xml:space="preserve">
     <value>The configuration file could not be saved.</value>
   </data>
+  <data name="settings.busyBody" xml:space="preserve">
+    <value>Another operation is in progress. Wait for it to finish before saving settings.</value>
+  </data>
   <data name="settings.langAuto" xml:space="preserve">
     <value>Auto (Windows)</value>
   </data>
@@ -1315,9 +1327,6 @@ See {1} for details.</value>
   <data name="install.cancelling" xml:space="preserve">
     <value>Cancelling...</value>
   </data>
-  <data name="install.cancelledTitle" xml:space="preserve">
-    <value>Installation cancelled</value>
-  </data>
   <data name="install.cancelledBody" xml:space="preserve">
     <value>The dependency installation was cancelled. Try again from the menu.</value>
   </data>
@@ -1395,12 +1404,6 @@ See {1} for details.</value>
   </data>
   <data name="update.cancelling" xml:space="preserve">
     <value>Cancelling...</value>
-  </data>
-  <data name="update.cancelledTitle" xml:space="preserve">
-    <value>Update cancelled</value>
-  </data>
-  <data name="update.cancelledBody" xml:space="preserve">
-    <value>The update was cancelled.</value>
   </data>
   <data name="update.startAfterFailureBody" xml:space="preserve">
     <value>The update could not be completed. Try to start the program now?</value>

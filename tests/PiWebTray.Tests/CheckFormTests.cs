@@ -251,6 +251,33 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void SettingsFormDisablesSaveWhileBusy()
+        {
+            Config config = new Config();
+            config.Port = 30141;
+            config.Language = L.Auto;
+            config.InstallTag = "latest";
+            using (SettingsForm form = new SettingsForm(config))
+            {
+                List<Button> buttons = FindControls<Button>(form);
+                Button save = buttons.Find(delegate (Button b) { return b.Text == L.T("settings.save"); });
+                Button saveRestart = buttons.Find(delegate (Button b) { return b.Text == L.T("settings.saveRestart"); });
+                Assert.IsNotNull(save);
+                Assert.IsNotNull(saveRestart);
+
+                form.SetBusy(true);
+                Assert.IsFalse(save.Enabled, "Save must be disabled while another operation is running.");
+                Assert.IsFalse(saveRestart.Enabled,
+                    "Save-and-restart must be disabled while another operation is running.");
+
+                form.SetBusy(false);
+                Assert.IsTrue(save.Enabled, "Save must recover when the operation finishes.");
+                Assert.IsTrue(saveRestart.Enabled,
+                    "Save-and-restart must recover when the operation finishes.");
+            }
+        }
+
+        [TestMethod]
         public void SettingsRestoreDefaultResetsInstallTag()
         {
             Config config = new Config();

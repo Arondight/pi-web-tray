@@ -44,7 +44,15 @@ namespace PiWebTray
         private readonly Button _testProxy;
         private readonly TextBox _nodePath;
         private readonly bool _elevated;
+        private Button _save;
+        private Button _saveRestart;
         private Font _noteBoldFont;
+
+        // Supplied by the tray: whether saving is currently safe (no install, update,
+        // service, autostart or network operation is running), and a callback that
+        // registers a native prompt with the tray's modal guard.
+        internal Func<bool> CanSave;
+        internal Action<bool> SetModal;
 
         internal SettingsForm(Config config)
             : this(config, true, false)
@@ -63,6 +71,33 @@ namespace PiWebTray
         {
             if (IsDisposed) return;
             try { _port.Enabled = allow; } catch (Exception) { }
+        }
+
+        internal void SetBusy(bool busy)
+        {
+            if (IsDisposed) return;
+            try
+            {
+                if (_save != null) _save.Enabled = !busy;
+                if (_saveRestart != null) _saveRestart.Enabled = !busy;
+            }
+            catch (Exception)
+            {
+            }
+        }
+
+        private void EnterModal()
+        {
+            Action<bool> handler = SetModal;
+            if (handler == null) return;
+            try { handler(true); } catch (Exception) { }
+        }
+
+        private void LeaveModal()
+        {
+            Action<bool> handler = SetModal;
+            if (handler == null) return;
+            try { handler(false); } catch (Exception) { }
         }
 
         internal SettingsForm(Config config, bool allowPortChange)
@@ -268,6 +303,7 @@ namespace PiWebTray
             save.AutoSize = true;
             save.MinimumSize = new Size(88, 0);
             save.Click += delegate { SaveSettings(false); };
+            _save = save;
 
             Button cancel = new Button();
             cancel.Text = L.T("settings.cancel");
@@ -280,6 +316,7 @@ namespace PiWebTray
             restart.AutoSize = true;
             restart.MinimumSize = new Size(112, 0);
             restart.Click += delegate { SaveSettings(true); };
+            _saveRestart = restart;
 
             // FlowDirection is RightToLeft: the first control is rightmost. Follow
             // the Windows dialog convention: Save/Save and restart on the left,
@@ -564,7 +601,11 @@ namespace PiWebTray
                         dialog.InitialDirectory = directory;
                     dialog.FileName = Path.GetFileName(current);
                 }
-                if (dialog.ShowDialog(this) == DialogResult.OK) target.Text = dialog.FileName;
+                DialogResult result;
+                EnterModal();
+                try { result = dialog.ShowDialog(this); }
+                finally { LeaveModal(); }
+                if (result == DialogResult.OK) target.Text = dialog.FileName;
             }
         }
 
@@ -596,8 +637,18 @@ namespace PiWebTray
                             _testProxy.Enabled = true;
                             _testProxy.Text = L.T("settings.testProxy");
                             if (ok)
-                                MessageBox.Show(this, L.T("settings.proxyOk"),
-                                    Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                            {
+                                EnterModal();
+                                try
+                                {
+                                    MessageBox.Show(this, L.T("settings.proxyOk"),
+                                        Text, MessageBoxButtons.OK, MessageBoxIcon.Information);
+                                }
+                                finally
+                                {
+                                    LeaveModal();
+                                }
+                            }
                             else
                                 ShowError(L.T("settings.proxyFailed", testError ?? ""));
                         }));
@@ -622,6 +673,17 @@ namespace PiWebTray
 
         private bool SaveSettings(bool restart)
         {
+            if (CanSave != null)
+            {
+                bool allowed;
+                try { allowed = CanSave(); }
+                catch (Exception) { allowed = false; }
+                if (!allowed)
+                {
+                    ShowError(L.T("settings.busyBody"));
+                    return false;
+                }
+            }
             string nodePathRaw = (_nodePath.Text ?? "").Trim();
             string nodePath = Environment.ExpandEnvironmentVariables(nodePathRaw);
             if (nodePath.Length > 0)
@@ -677,13 +739,22 @@ namespace PiWebTray
                 // the tray and must not freeze this dialog.
                 if (Net.IsPortOpen(port, 300))
                 {
-                    DialogResult answer = MessageBox.Show(
-                        this,
-                        L.T("settings.portInUseBody", port),
-                        L.T("settings.portInUseTitle"),
-                        MessageBoxButtons.YesNo,
-                        MessageBoxIcon.Warning,
-                        MessageBoxDefaultButton.Button2);
+                    DialogResult answer;
+                    EnterModal();
+                    try
+                    {
+                        answer = MessageBox.Show(
+                            this,
+                            L.T("settings.portInUseBody", port),
+                            L.T("settings.portInUseTitle"),
+                            MessageBoxButtons.YesNo,
+                            MessageBoxIcon.Warning,
+                            MessageBoxDefaultButton.Button2);
+                    }
+                    finally
+                    {
+                        LeaveModal();
+                    }
                     if (answer != DialogResult.Yes) return false;
                 }
             }
@@ -743,7 +814,15 @@ namespace PiWebTray
 
         private void ShowError(string message)
         {
-            MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            EnterModal();
+            try
+            {
+                MessageBox.Show(this, message, Text, MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            finally
+            {
+                LeaveModal();
+            }
         }
 
         protected override void Dispose(bool disposing)

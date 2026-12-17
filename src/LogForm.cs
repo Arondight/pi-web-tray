@@ -73,7 +73,11 @@ namespace PiWebTray
             _filter = new TextBox();
             _filter.Width = 240;
             _filter.Margin = new Padding(0, 3, 10, 0);
-            _filter.TextChanged += delegate { RefreshLog(true); };
+            _filter.TextChanged += delegate
+            {
+                if (_paused) RefreshFilteredBuffer();
+                else RefreshLog(true);
+            };
 
             _pause = new Button();
             _pause.Text = L.T("log.pause");
@@ -220,34 +224,43 @@ namespace PiWebTray
                 // Read only what was appended since the last refresh. A truncated or
                 // replaced file (log rotation) and the first read fall back to the tail.
                 bool reset;
-                string chunk = ReadAppended(newLength, info.CreationTimeUtc, out reset);
+                long nextOffset;
+                string chunk = ReadAppended(newLength, info.CreationTimeUtc, out reset,
+                    out nextOffset);
+                string added = "";
                 if (reset)
                 {
-                    string tail = ReadTail();
+                    string tail = ReadTail(out nextOffset);
                     if (tail == null)
                     {
                         if (force) _text.Text = L.T("update.error.unsafePath");
                         return;
                     }
                     _tailText = tail;
-                    _readOffset = newLength;
+                    _readOffset = nextOffset;
                     _creationUtc = info.CreationTimeUtc;
                     filterChanged = true;
                 }
                 else
                 {
-                    _readOffset = newLength;
+                    _readOffset = nextOffset;
                     if (chunk.Length > 0)
-                        _tailText = CapTail(JoinChunk(_tailText, NormalizeLineEndings(chunk)));
+                    {
+                        string oldTail = _tailText ?? "";
+                        string joined = JoinChunk(oldTail, NormalizeLineEndings(chunk));
+                        if (joined.Length >= oldTail.Length)
+                            added = joined.Substring(oldTail.Length);
+                        _tailText = CapTail(joined);
+                    }
                 }
 
                 // Appending to the control is much cheaper than rebuilding the text, so
                 // use that path while the view is unfiltered and scrolled to the end.
                 bool appendOnly = !filterChanged && filter.Length == 0 && atBottom
-                    && chunk.Length > 0;
+                    && added.Length > 0;
                 if (appendOnly)
                 {
-                    _text.AppendText(NormalizeLineEndings(chunk));
+                    _text.AppendText(added);
                     if (_text.TextLength > TailBytes)
                     {
                         // Keep the control bounded like the file tail; rare.
@@ -266,7 +279,7 @@ namespace PiWebTray
 
                 _appliedFilter = filter;
                 UpdateState();
-                _lastLength = newLength;
+                _lastLength = _readOffset;
                 _lastWriteUtc = newWriteUtc;
             }
             catch (Exception ex)
@@ -299,11 +312,41 @@ namespace PiWebTray
             }
         }
 
+        // Re-render the already buffered tail when the filter changes while paused;
+        // editing the filter must not pull new lines while the view is paused.
+        private void RefreshFilteredBuffer()
+        {
+            try
+            {
+                bool atBottom = IsScrolledToBottom();
+                int firstLine = 0;
+                if (!atBottom && _text.TextLength > 0)
+                {
+                    int firstChar = _text.GetCharIndexFromPosition(new Point(1, 1));
+                    firstLine = Math.Max(0, _text.GetLineFromCharIndex(firstChar));
+                }
+                string filter = (_filter.Text ?? "").Trim();
+                _appliedFilter = filter;
+                _text.Text = filter.Length > 0
+                    ? FilterLines(_tailText, filter) : _tailText;
+                if (atBottom) ScrollToBottom();
+                else RestoreLine(firstLine);
+                UpdateState();
+            }
+            catch (Exception)
+            {
+            }
+        }
+
         // Bytes appended since the last refresh. reset is set when the file shrank, was
         // replaced, or was rewritten in place, and the caller must read the tail again.
-        private string ReadAppended(long length, DateTime creationUtc, out bool reset)
+        // nextOffset is the file position actually consumed so a write racing the
+        // snapshot length cannot make the next refresh append the same bytes twice.
+        private string ReadAppended(long length, DateTime creationUtc, out bool reset,
+            out long nextOffset)
         {
             reset = false;
+            nextOffset = _readOffset;
             if (_readOffset < 0 || length < _readOffset
                 || (_creationUtc != DateTime.MinValue && creationUtc != _creationUtc))
             {
@@ -321,7 +364,9 @@ namespace PiWebTray
                 stream.Seek(_readOffset, SeekOrigin.Begin);
                 using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
                 {
-                    return reader.ReadToEnd();
+                    string text = reader.ReadToEnd();
+                    nextOffset = stream.Position;
+                    return text;
                 }
             }
         }
@@ -334,9 +379,13 @@ namespace PiWebTray
             byte[] head = ReadHead(stream);
             if (head == null) return false;
             byte[] expected = _headBytes;
-            if (expected == null) return true;
-            if (expected.Length != head.Length) return false;
-            for (int i = 0; i < head.Length; i++)
+            if (expected == null || expected.Length == 0) return true;
+            // The fingerprint stores the first min(64, file length) bytes. A small
+            // file that later grows keeps that prefix at the start of the longer
+            // head, so compare only the stored prefix instead of requiring the
+            // head read length to stay identical.
+            if (head.Length < expected.Length) return false;
+            for (int i = 0; i < expected.Length; i++)
             {
                 if (expected[i] != head[i]) return false;
             }
@@ -365,8 +414,9 @@ namespace PiWebTray
 
         // Last part of the log, normalized. Null means the path is not readable through
         // a verified handle.
-        private string ReadTail()
+        private string ReadTail(out long nextOffset)
         {
+            nextOffset = _readOffset;
             using (FileStream stream = OpenVerified())
             {
                 if (stream == null) return null;
@@ -379,6 +429,7 @@ namespace PiWebTray
                 using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
                 {
                     text = reader.ReadToEnd();
+                    nextOffset = stream.Position;
                 }
                 text = NormalizeLineEndings(text);
                 if (start > 0) text = L.T("log.truncated") + Environment.NewLine + text;

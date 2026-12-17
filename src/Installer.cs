@@ -97,6 +97,14 @@ namespace PiWebTray
 
         internal static void Abort()
         {
+            Abort(true);
+        }
+
+        // waitForTaskkill=false is used by the progress window's cancel button so the
+        // UI thread is not blocked waiting for taskkill; the install worker still waits
+        // for the child to exit and PollInstall consumes the result.
+        internal static void Abort(bool waitForTaskkill)
+        {
             int pid;
             DateTime start;
             Process process;
@@ -107,7 +115,7 @@ namespace PiWebTray
                 start = _runningStart;
                 process = _runningProcess;
             }
-            if (pid > 0) Sys.KillTree(pid, start, process);
+            if (pid > 0) Sys.KillTree(pid, start, process, waitForTaskkill);
         }
 
         // The install form lives longer than a single attempt in the tray process.
