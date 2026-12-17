@@ -240,9 +240,17 @@ namespace PiWebTray
             {
                 Mutex restartMutex;
                 bool restartDenied;
+                // A manual --restart can wait here while the old tray is still
+                // stopping. TryAttach never opens a new console window for the
+                // tray's own replacement process; it only reuses a parent console.
+                ConsoleHost.TryAttach();
                 // Leave a margin over ExitApp's stop-worker and port-stop waits;
                 // 60 seconds was too close to the old tray's worst-case exit path.
-                if (TryAcquireMutex(90000, out restartMutex, out restartDenied))
+                if (TryAcquireMutex(90000, out restartMutex, out restartDenied,
+                    delegate (int waitedSeconds)
+                    {
+                        ConsoleHost.WriteLine(L.T("prog.restartWaiting", waitedSeconds));
+                    }))
                 {
                     RunTray(config, elevated, !isTrayOnly, restartMutex,
                         !isTrayOnly && !isStartNoOpen);
@@ -659,6 +667,14 @@ namespace PiWebTray
 
         private static bool TryAcquireMutex(int waitMs, out Mutex mutex, out bool accessDenied)
         {
+            return TryAcquireMutex(waitMs, out mutex, out accessDenied, null);
+        }
+
+        // onWaiting (optional) receives the elapsed wait in seconds while the owner
+        // is still releasing the mutex. The total wait budget stays waitMs.
+        private static bool TryAcquireMutex(int waitMs, out Mutex mutex, out bool accessDenied,
+            Action<int> onWaiting)
+        {
             mutex = null;
             accessDenied = false;
             Mutex candidate = null;
@@ -669,18 +685,50 @@ namespace PiWebTray
                 // it. Another instance can open and acquire it between CreateMutex and
                 // WaitOne; ignoring the WaitOne result would let both processes believe
                 // they own the single instance.
-                try
+                if (onWaiting == null || waitMs <= 0)
                 {
-                    if (candidate.WaitOne(waitMs))
+                    try
+                    {
+                        if (candidate.WaitOne(waitMs))
+                        {
+                            mutex = candidate;
+                            return true;
+                        }
+                    }
+                    catch (AbandonedMutexException)
                     {
                         mutex = candidate;
                         return true;
                     }
                 }
-                catch (AbandonedMutexException)
+                else
                 {
-                    mutex = candidate;
-                    return true;
+                    int waited = 0;
+                    int reported = 0;
+                    while (waited < waitMs)
+                    {
+                        int slice = Math.Min(5000, waitMs - waited);
+                        try
+                        {
+                            if (candidate.WaitOne(slice))
+                            {
+                                mutex = candidate;
+                                return true;
+                            }
+                        }
+                        catch (AbandonedMutexException)
+                        {
+                            mutex = candidate;
+                            return true;
+                        }
+                        waited += slice;
+                        // First update after 5 s, then every 15 s.
+                        if (waited >= 5000 && (reported == 0 || waited - reported >= 15000))
+                        {
+                            reported = waited;
+                            try { onWaiting(waited / 1000); } catch (Exception) { }
+                        }
+                    }
                 }
             }
             catch (UnauthorizedAccessException)
@@ -909,7 +957,7 @@ namespace PiWebTray
 
             try
             {
-                int port = EffectivePort(config);
+                int port = EffectivePort(config, out PortSource portSource);
                 ProbeResult probe = EnvironmentProbe.Detect(config);
                 ServiceProbe.Invalidate();
                 PortOwnerInfo owner = ServiceProbe.Inspect(port, ExpectedPiWebScript(config, probe));
@@ -919,6 +967,7 @@ namespace PiWebTray
                 sb.AppendLine(L.T("sc.config") + " : " + config.IniPath);
                 sb.AppendLine(L.T("sc.dataDir") + " : " + config.OutputDir);
                 sb.AppendLine(L.T("sc.port", port, Net.IsPortOpen(port, 300) ? L.T("bool.yes") : L.T("bool.no")));
+                sb.AppendLine(PortSourceText(portSource));
                 sb.AppendLine(L.T("sc.portOwner") + " : " + ServiceProbe.OwnerText(owner));
                 sb.AppendLine(L.T("sc.admin") + " : " + (elevated ? L.T("bool.yes") : L.T("bool.no")));
                 sb.AppendLine(L.T("sc.language") + " : " + L.Current);
@@ -1269,8 +1318,24 @@ namespace PiWebTray
         // A live tray in this session records its actual port (including a
         // PI_WEB_TRAY_PORT override) in the per-session state file. CLI commands started from a
         // different shell must use that value, not their own config.
+        internal enum PortSource
+        {
+            Config,
+            TrayRunning,
+            TrayRecorded
+        }
+
         internal static int EffectivePort(Config config)
         {
+            PortSource source;
+            return EffectivePort(config, out source);
+        }
+
+        // source tells the caller which value won: the running tray's state file,
+        // a port recorded by a crashed tray that is still listening, or the ini.
+        internal static int EffectivePort(Config config, out PortSource source)
+        {
+            source = PortSource.Config;
             bool trayRunning = TrayRunning();
             int port;
             if (trayRunning)
@@ -1278,15 +1343,36 @@ namespace PiWebTray
                 // A live tray should have a fresh state file. If it does not, do
                 // not fall back to an older recorded port from a crashed process:
                 // that could make this CLI command talk to a different service.
-                return TrayState.TryGetRunningPort(out port) ? port : config.Port;
+                if (TrayState.TryGetRunningPort(out port))
+                {
+                    source = PortSource.TrayRunning;
+                    return port;
+                }
+                return config.Port;
             }
 
             // A crashed tray can leave its state file behind while Pi Web is still
             // listening on the recorded port. Use that port when it is actually
             // open; every stop path still verifies the listener owner before kill.
             if (TrayState.TryGetRecordedPort(out port) && Net.IsPortOpen(port, 200))
+            {
+                source = PortSource.TrayRecorded;
                 return port;
+            }
             return config.Port;
+        }
+
+        private static string PortSourceText(PortSource source)
+        {
+            switch (source)
+            {
+                case PortSource.TrayRunning:
+                    return L.T("sc.portSource.tray");
+                case PortSource.TrayRecorded:
+                    return L.T("sc.portSource.recorded");
+                default:
+                    return L.T("sc.portSource.config");
+            }
         }
 
         // True when another tray instance owns the single-instance mutex. A denied
@@ -1306,7 +1392,7 @@ namespace PiWebTray
         // --diag: write runtime state, real autostart state and the menu texts to diag.txt
         private static int RunDiag(Config config, bool elevated)
         {
-            int port = EffectivePort(config);
+            int port = EffectivePort(config, out PortSource portSource);
             StringBuilder sb = new StringBuilder();
             sb.AppendLine(AppName + " " + Version);
             sb.AppendLine(L.T("diag.time") + " : " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"));
@@ -1315,6 +1401,7 @@ namespace PiWebTray
             ServiceProbe.Invalidate();
             PortOwnerInfo owner = ServiceProbe.Inspect(port, ExpectedPiWebScript(config));
             sb.AppendLine(L.T("sc.port", port, Net.IsPortOpen(port, 300) ? L.T("bool.yes") : L.T("bool.no")));
+            sb.AppendLine(PortSourceText(portSource));
             sb.AppendLine(L.T("sc.portOwner") + " : " + ServiceProbe.OwnerText(owner));
             sb.AppendLine(L.T("sc.config") + " : " + config.IniPath);
             sb.AppendLine(L.T("sc.language") + " : " + L.Current);

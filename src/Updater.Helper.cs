@@ -435,7 +435,21 @@ namespace PiWebTray
                     // worker, plus port/probe/kill grace before it exits. Keep this
                     // budget well above that path so a legitimate slow stop is not
                     // mistaken for a dead parent.
-                    if (!WaitForParent(parentPid, 120000, Application.ExecutablePath))
+                    bool parentCancelled = false;
+                    bool parentExited = WaitForParent(parentPid, 120000,
+                        Application.ExecutablePath, gateEventName, out parentCancelled);
+                    // The tray writes "cancelled" when its exit was blocked (for example
+                    // by an open prompt). It already told the user why; leave silently
+                    // instead of waiting for the timeout and showing a second error.
+                    if (!string.IsNullOrEmpty(gateEventName)
+                        && (parentCancelled || GateCancelled(gateEventName)))
+                    {
+                        AppendLog(logPath, "update cancelled by the tray");
+                        try { if (File.Exists(gateEventName)) File.Delete(gateEventName); }
+                        catch (Exception) { }
+                        return 1;
+                    }
+                    if (!parentExited)
                     {
                         AppendLog(logPath, "parent did not exit");
                         MessageBox.Show(L.T("update.error.parentTimeout"), L.T("update.applyFailedTitle"),
@@ -1260,6 +1274,19 @@ namespace PiWebTray
 
         internal static bool GateConfirmed(string path)
         {
+            return GateHasText(path, "confirmed");
+        }
+
+        // A cancel signal only makes the helper abandon the update (fail-safe); it
+        // never authorizes replacing files. It uses the same validation as the
+        // confirmation so a reparse point or overlong file cannot be trusted.
+        internal static bool GateCancelled(string path)
+        {
+            return GateHasText(path, "cancelled");
+        }
+
+        private static bool GateHasText(string path, string expected)
+        {
             try
             {
                 if (string.IsNullOrEmpty(path) || !File.Exists(path)
@@ -1267,8 +1294,17 @@ namespace PiWebTray
                     return false;
                 FileInfo info = new FileInfo(path);
                 if (!info.Exists || info.Length > 64) return false;
-                return string.Equals(File.ReadAllText(path).Trim(),
-                    "confirmed", StringComparison.Ordinal);
+                // Share read/write/delete: the helper polls this file while the tray
+                // may still replace or delete it. A sharing violation must not make
+                // a valid confirmation look missing.
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete))
+                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                {
+                    if (stream.Length > 64) return false;
+                    return string.Equals(reader.ReadToEnd().Trim(),
+                        expected, StringComparison.Ordinal);
+                }
             }
             catch (Exception)
             {
@@ -1276,8 +1312,14 @@ namespace PiWebTray
             }
         }
 
-        private static bool WaitForParent(int pid, int timeoutMs, string expectedExe)
+        // Waits for the parent tray to exit. Polls in short slices so a cancel gate
+        // written while the parent is alive (blocked in a prompt) is noticed at once.
+        // Returns true when the parent is gone (or the PID was reused); cancelled is
+        // set and false returned when the gate asks the helper to give up.
+        internal static bool WaitForParent(int pid, int timeoutMs, string expectedExe,
+            string gatePath, out bool cancelled)
         {
+            cancelled = false;
             if (pid <= 0) return true;
 
             try
@@ -1308,7 +1350,30 @@ namespace PiWebTray
                         {
                         }
                     }
-                    return parent.WaitForExit(timeoutMs);
+                    try
+                    {
+                        if (parent.HasExited) return true;
+                    }
+                    catch (Exception)
+                    {
+                        return false;
+                    }
+                    if (timeoutMs <= 0) return false;
+
+                    Stopwatch elapsed = Stopwatch.StartNew();
+                    while (true)
+                    {
+                        long remaining = timeoutMs - elapsed.ElapsedMilliseconds;
+                        if (remaining <= 0) return parent.HasExited;
+                        int slice = (int)Math.Min(250L, remaining);
+                        if (slice <= 0) slice = 1;
+                        if (parent.WaitForExit(slice)) return true;
+                        if (!string.IsNullOrEmpty(gatePath) && GateCancelled(gatePath))
+                        {
+                            cancelled = true;
+                            return false;
+                        }
+                    }
                 }
             }
             catch (ArgumentException)

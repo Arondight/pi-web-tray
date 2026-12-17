@@ -76,6 +76,33 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void KillTreeWithoutWaitingStillKillsTheProcess()
+        {
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = Environment.GetEnvironmentVariable("COMSPEC") ?? "cmd.exe";
+            psi.Arguments = "/c ping -n 30 127.0.0.1 >nul";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            using (Process child = Process.Start(psi))
+            {
+                Assert.IsNotNull(child);
+                try
+                {
+                    Stopwatch elapsed = Stopwatch.StartNew();
+                    Sys.KillTree(child.Id, null, null, false);
+                    Assert.IsTrue(elapsed.ElapsedMilliseconds < 2000,
+                        "A non-blocking KillTree must not wait for taskkill.");
+                    Assert.IsTrue(child.WaitForExit(5000),
+                        "The detached taskkill must still terminate the process.");
+                }
+                finally
+                {
+                    try { if (!child.HasExited) child.Kill(); } catch (Exception) { }
+                }
+            }
+        }
+
+        [TestMethod]
         public void KillTreeUsesTheCallerOwnedHandleWhenStartTimeIsUnknown()
         {
             ProcessStartInfo psi = new ProcessStartInfo();
@@ -142,12 +169,55 @@ namespace PiWebTray
                 int configuredPort = config.Port;
                 TrayState.Save(System.Diagnostics.Process.GetCurrentProcess().Id, false, livePort);
 
-                Assert.AreEqual(livePort, Program.EffectivePort(config),
+                Program.PortSource source;
+                Assert.AreEqual(livePort, Program.EffectivePort(config, out source),
                     "A live tray's recorded port must win over the CLI's configured port.");
+                Assert.AreEqual(Program.PortSource.TrayRecorded, source,
+                    "A recorded listening port must be reported as the recorded source.");
+
+                using (ManualResetEventSlim held = new ManualResetEventSlim(false))
+                using (ManualResetEventSlim release = new ManualResetEventSlim(false))
+                {
+                    Thread holder = new Thread(delegate ()
+                    {
+                        using (Mutex mutex = new Mutex(false, Instance.MutexName))
+                        {
+                            try
+                            {
+                                mutex.WaitOne();
+                                held.Set();
+                                release.Wait(5000);
+                                mutex.ReleaseMutex();
+                            }
+                            catch (Exception)
+                            {
+                            }
+                        }
+                    });
+                    holder.IsBackground = true;
+                    holder.Start();
+                    try
+                    {
+                        Assert.IsTrue(held.Wait(5000),
+                            "The test mutex holder did not start.");
+                        Program.PortSource liveSource;
+                        Assert.AreEqual(livePort, Program.EffectivePort(config, out liveSource),
+                            "A running tray's state port must win.");
+                        Assert.AreEqual(Program.PortSource.TrayRunning, liveSource,
+                            "A live tray's port must be reported as the running source.");
+                    }
+                    finally
+                    {
+                        release.Set();
+                        holder.Join(5000);
+                    }
+                }
 
                 listener.Stop();
-                Assert.AreEqual(configuredPort, Program.EffectivePort(config),
+                Assert.AreEqual(configuredPort, Program.EffectivePort(config, out source),
                     "A recorded port that is no longer listening must not be used.");
+                Assert.AreEqual(Program.PortSource.Config, source,
+                    "A closed recorded port must fall back to the configured source.");
             }
             finally
             {
@@ -202,10 +272,66 @@ namespace PiWebTray
                 Assert.IsFalse(Updater.GateConfirmed(gate), "A missing gate must not confirm.");
                 File.WriteAllText(gate, "wrong", new UTF8Encoding(false));
                 Assert.IsFalse(Updater.GateConfirmed(gate), "An arbitrary gate file must not confirm.");
+                Assert.IsFalse(Updater.GateCancelled(gate), "An arbitrary gate file must not cancel.");
+                File.WriteAllText(gate, "cancelled", new UTF8Encoding(false));
+                Assert.IsFalse(Updater.GateConfirmed(gate), "A cancel gate must not confirm.");
+                Assert.IsTrue(Updater.GateCancelled(gate), "The cancel signal was not recognized.");
                 File.WriteAllText(gate, "confirmed", new UTF8Encoding(false));
                 Assert.IsTrue(Updater.GateConfirmed(gate), "The parent confirmation was not recognized.");
+                Assert.IsFalse(Updater.GateCancelled(gate), "A confirmation must not cancel.");
                 File.Delete(gate);
                 Assert.IsFalse(Updater.GateConfirmed(gate), "A deleted gate must not confirm.");
+                Assert.IsFalse(Updater.GateCancelled(gate), "A deleted gate must not cancel.");
+
+                string real = Path.Combine(root, "real");
+                string link = Path.Combine(root, "link");
+                Directory.CreateDirectory(real);
+                File.WriteAllText(Path.Combine(real, "gate-cancel"), "cancelled",
+                    new UTF8Encoding(false));
+                if (SelfTest.CreateJunction(link, real))
+                {
+                    try
+                    {
+                        Assert.IsFalse(Updater.GateCancelled(Path.Combine(link, "gate-cancel")),
+                            "A cancel gate reached through a junction must be rejected.");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(link, false); } catch (Exception) { }
+                    }
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
+            }
+        }
+
+        [TestMethod]
+        public void WaitForParentHonorsCancelGate()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-wait-" + Guid.NewGuid().ToString("N"));
+            string gate = Path.Combine(root, "gate");
+            try
+            {
+                Directory.CreateDirectory(root);
+                int pid = Process.GetCurrentProcess().Id;
+                bool cancelled;
+                Assert.IsFalse(Updater.WaitForParent(pid, 300, "", gate, out cancelled),
+                    "The test process cannot exit while waiting.");
+                Assert.IsFalse(cancelled, "A missing gate must not cancel the wait.");
+                File.WriteAllText(gate, "confirmed", new UTF8Encoding(false));
+                Assert.IsFalse(Updater.WaitForParent(pid, 300, "", gate, out cancelled),
+                    "A confirmation must not end the wait early.");
+                Assert.IsFalse(cancelled, "A confirmation must not cancel the wait.");
+                File.WriteAllText(gate, "cancelled", new UTF8Encoding(false));
+                Stopwatch elapsed = Stopwatch.StartNew();
+                Assert.IsFalse(Updater.WaitForParent(pid, 10000, "", gate, out cancelled),
+                    "A cancelled wait must report that the parent did not exit.");
+                Assert.IsTrue(cancelled, "The cancel gate was not reported.");
+                Assert.IsTrue(elapsed.ElapsedMilliseconds < 5000,
+                    "The cancel gate was not noticed promptly.");
             }
             finally
             {
@@ -1692,7 +1818,7 @@ namespace PiWebTray
         }
 
         // Create a directory junction without requiring elevation (mklink /J).
-        private static bool CreateJunction(string link, string target)
+        internal static bool CreateJunction(string link, string target)
         {
             try
             {
@@ -3499,13 +3625,34 @@ namespace PiWebTray
         {
             PortOwnerInfo none = new PortOwnerInfo { Owner = PortOwner.None };
             PortOwnerInfo piweb = new PortOwnerInfo { Owner = PortOwner.PiWeb };
-            PortOwnerInfo unknown = new PortOwnerInfo { Owner = PortOwner.Unknown };
+            PortOwnerInfo unreadable = new PortOwnerInfo
+            {
+                Owner = PortOwner.Unknown,
+                ProbeIncomplete = true
+            };
+            PortOwnerInfo foreign = new PortOwnerInfo { Owner = PortOwner.Unknown };
+            PortOwnerInfo failed = new PortOwnerInfo
+            {
+                Owner = PortOwner.Unknown,
+                CheckFailed = true
+            };
+            PortOwnerInfo failedWithFreePort = new PortOwnerInfo
+            {
+                Owner = PortOwner.None,
+                CheckFailed = true
+            };
             Check("a free port after Running is an unexpected stop",
                 TrayApp.IsUnexpectedServiceStop(Phase.Running, none));
             Check("a foreign pi-web listener is not an unexpected stop",
                 !TrayApp.IsUnexpectedServiceStop(Phase.Running, piweb));
             Check("an unreadable listener is not an unexpected stop",
-                !TrayApp.IsUnexpectedServiceStop(Phase.Running, unknown));
+                !TrayApp.IsUnexpectedServiceStop(Phase.Running, unreadable));
+            Check("a confirmed foreign listener is an unexpected stop",
+                TrayApp.IsUnexpectedServiceStop(Phase.Running, foreign));
+            Check("a failed owner check is not an unexpected stop",
+                !TrayApp.IsUnexpectedServiceStop(Phase.Running, failed));
+            Check("a failed owner check is not a stop even with a free port",
+                !TrayApp.IsUnexpectedServiceStop(Phase.Running, failedWithFreePort));
             Check("a stopped state does not report another stop",
                 !TrayApp.IsUnexpectedServiceStop(Phase.Stopped, none));
             Check("a missing owner check is not a stop",

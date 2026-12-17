@@ -1033,6 +1033,9 @@
   <data name="notify.serviceStoppedBody" xml:space="preserve">
     <value>服务意外退出。点击通知或图标重新启动。</value>
   </data>
+  <data name="notify.serviceStoppedConflictBody" xml:space="preserve">
+    <value>服务意外退出，端口 {0} 现已被其他程序占用。请停止该程序或在设置中修改端口。</value>
+  </data>
   <data name="check.portState" xml:space="preserve">
     <value>{0}（监听中={1}，所有者={2}）</value>
   </data>
@@ -1060,8 +1063,20 @@
   <data name="sc.portOwner" xml:space="preserve">
     <value>端口所有者</value>
   </data>
+  <data name="sc.portSource.config" xml:space="preserve">
+    <value>端口来源 : 配置文件</value>
+  </data>
+  <data name="sc.portSource.tray" xml:space="preserve">
+    <value>端口来源 : 运行中的托盘状态</value>
+  </data>
+  <data name="sc.portSource.recorded" xml:space="preserve">
+    <value>端口来源 : 托盘状态文件记录的端口（正在监听）</value>
+  </data>
   <data name="prog.portConflictStop" xml:space="preserve">
     <value>端口 {0} 被其他程序占用，未执行停止操作。</value>
+  </data>
+  <data name="prog.restartWaiting" xml:space="preserve">
+    <value>正在等待旧托盘退出（已等待 {0} 秒）…</value>
   </data>
   <data name="settings.title" xml:space="preserve">
     <value>设置</value>

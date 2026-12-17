@@ -145,8 +145,12 @@ namespace PiWebTray
             }
         }
 
+        // waitForTaskkill=false returns once taskkill has been started. It is for the
+        // UI paths that have no fallback handle and watch the port on later ticks;
+        // callers that own a fallback handle need the wait to decide whether the
+        // fallback kill is required, and the final exit path must stay synchronous.
         internal static void KillTree(int pid, DateTime? expectedStart = null,
-            Process fallback = null)
+            Process fallback = null, bool waitForTaskkill = true)
         {
             if (pid <= 4) return;
             try
@@ -190,10 +194,13 @@ namespace PiWebTray
                         if (taskkill != null)
                         {
                             launched = true;
-                            // Wait briefly for taskkill's own result. The caller may
-                            // then check the port; killing the tracked handle below
-                            // also covers a taskkill that failed or timed out.
-                            try { taskkill.WaitForExit(5000); } catch (Exception) { }
+                            if (waitForTaskkill)
+                            {
+                                // Wait briefly for taskkill's own result. The caller may
+                                // then check the port; killing the tracked handle below
+                                // also covers a taskkill that failed or timed out.
+                                try { taskkill.WaitForExit(5000); } catch (Exception) { }
+                            }
                         }
                     }
                 }
@@ -204,7 +211,8 @@ namespace PiWebTray
                 // taskkill can fail because of permissions, a missing system tool, or
                 // a transient process error. The caller supplied a handle for exactly
                 // this reason; never report a kill without trying it.
-                if (!launched || (fallback != null && !HasExited(fallback)))
+                if (!launched
+                    || (waitForTaskkill && fallback != null && !HasExited(fallback)))
                     KillProcessHandle(fallback);
             }
             catch (Exception)

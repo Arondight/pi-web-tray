@@ -167,12 +167,18 @@ namespace PiWebTray
                 }
                 Phase previousPhase = _phase;
                 _phase = PhaseFromOwner(owner);
-                bool unexpectedStop = IsUnexpectedServiceStop(previousPhase, owner);
+                // A tracked listener can resolve to Unknown with a readable command
+                // line (the descendant check in PhaseFromOwner keeps it Running); only
+                // a resolved non-Running phase is a stop.
+                bool unexpectedStop = _phase != Phase.Running
+                    && IsUnexpectedServiceStop(previousPhase, owner);
+                bool portFree = owner.Owner == PortOwner.None;
                 bool openResolved = _openWhenResolved;
                 _openWhenResolved = false;
                 if (_phase == Phase.Running)
                 {
                     ClearUserStopMarkerOnObservedRun(previousPhase);
+                    _lastNotified = "";
                     _runningSince = DateTime.Now;
                     _autoRestartAt = DateTime.MinValue;
                 }
@@ -183,9 +189,9 @@ namespace PiWebTray
                     KillTrackedServer();
                 }
                 UpdateUi();
-                if (unexpectedStop) NotifyUnexpectedServiceStop();
+                if (unexpectedStop) NotifyUnexpectedServiceStop(portFree);
                 if (_phase == Phase.Running && openResolved) OpenBrowser();
-                if (_phase == Phase.PortConflict) NotifyPortConflict();
+                if (_phase == Phase.PortConflict && !unexpectedStop) NotifyPortConflict();
                 return;
             }
             if (_installAfterOwnerCheck)
@@ -686,7 +692,8 @@ namespace PiWebTray
                     if (IsOurPiWeb(owner) || TrayOwnsPort(owner))
                     {
                         _stopEscalatedAt = DateTime.Now;
-                        if (owner.Pid > 4) Sys.KillTree(owner.Pid, owner.StartTime);
+                        if (owner.Pid > 4)
+                            Sys.KillTree(owner.Pid, owner.StartTime, waitForTaskkill: false);
                         ServiceProbe.Invalidate();
                     }
                     else
@@ -732,18 +739,7 @@ namespace PiWebTray
                     KillTrackedServer();
                     _phase = Phase.Stopped;
                     UpdateUi();
-                    NotifyWarningOnce("service-stopped",
-                        L.T("notify.serviceStoppedTitle"),
-                        L.T("notify.serviceStoppedBody"),
-                        delegate { _autoRestartAttempts = 0; StartServer(false); });
-                    if (UpdateBusy() && _config.AutoRestart
-                        && CanStartServiceFromProbe(_probe, File.Exists))
-                    {
-                        // The update owns the busy flag; remember the crash and schedule
-                        // the restart after the update check/download has finished.
-                        _restartAfterUpdate = true;
-                    }
-                    ScheduleAutoRestart();
+                    NotifyUnexpectedServiceStop(true);
                 }
                 else if (_phase == Phase.RunningUnverified)
                 {
@@ -840,12 +836,13 @@ namespace PiWebTray
                 // The listener is not ours. Release any stale wrapper before
                 // switching to the conflict/stopped state.
                 Phase previousPhase = _phase;
+                bool unexpectedStop = IsUnexpectedServiceStop(previousPhase, current);
+                bool portFree = current.Owner == PortOwner.None;
                 KillTrackedServer();
                 _phase = (current.IsUnknown || current.IsPiWeb) ? Phase.PortConflict : Phase.Stopped;
                 UpdateUi();
-                if (IsUnexpectedServiceStop(previousPhase, current))
-                    NotifyUnexpectedServiceStop();
-                if (_phase == Phase.PortConflict) NotifyPortConflict();
+                if (unexpectedStop) NotifyUnexpectedServiceStop(portFree);
+                if (_phase == Phase.PortConflict && !unexpectedStop) NotifyPortConflict();
                 return;
             }
             if (_phase != Phase.Stopped && _phase != Phase.Failed && _phase != Phase.NeedsDeps
@@ -895,29 +892,45 @@ namespace PiWebTray
         }
 
         // A running listener that disappears between two owner checks must be
-        // reported and auto-restarted exactly like the synchronous closed-port path.
-        // PortOwner.None is the only result that proves the port is now free; a
-        // foreign or unidentifiable listener is a conflict, not a service crash.
+        // reported exactly like the synchronous closed-port path. A free port is
+        // always a stop. A readable non-pi-web listener that took the port is also
+        // a confirmed stop: the service is gone even though the port is now busy.
+        // An unreadable listener or a failed probe is not proof, and a foreign
+        // pi-web installation is left as a plain port conflict.
         internal static bool IsUnexpectedServiceStop(Phase previous, PortOwnerInfo owner)
         {
             return previous == Phase.Running && owner != null
-                && owner.Owner == PortOwner.None;
+                && !owner.CheckFailed
+                && (owner.Owner == PortOwner.None
+                    || (owner.Owner == PortOwner.Unknown && !owner.ProbeIncomplete));
         }
 
-        private void NotifyUnexpectedServiceStop()
+        // portFree: the port is free, so a restart can be scheduled. When another
+        // program has taken the port, tell the user the service stopped (with the
+        // settings action instead of a restart hint) and leave auto-restart alone:
+        // a restart would only bounce off the new listener.
+        private void NotifyUnexpectedServiceStop(bool portFree)
         {
+            if (portFree)
+            {
+                NotifyWarningOnce("service-stopped",
+                    L.T("notify.serviceStoppedTitle"),
+                    L.T("notify.serviceStoppedBody"),
+                    delegate { _autoRestartAttempts = 0; StartServer(false); });
+                if (UpdateBusy() && _config.AutoRestart
+                    && CanStartServiceFromProbe(_probe, File.Exists))
+                {
+                    // The update owns the busy flag; remember the crash and schedule the
+                    // restart after the update check/download has finished.
+                    _restartAfterUpdate = true;
+                }
+                ScheduleAutoRestart();
+                return;
+            }
             NotifyWarningOnce("service-stopped",
                 L.T("notify.serviceStoppedTitle"),
-                L.T("notify.serviceStoppedBody"),
-                delegate { _autoRestartAttempts = 0; StartServer(false); });
-            if (UpdateBusy() && _config.AutoRestart
-                && CanStartServiceFromProbe(_probe, File.Exists))
-            {
-                // The update owns the busy flag; remember the crash and schedule the
-                // restart after the update check/download has finished.
-                _restartAfterUpdate = true;
-            }
-            ScheduleAutoRestart();
+                L.T("notify.serviceStoppedConflictBody", _port),
+                delegate { ShowSettings(); });
         }
 
         // A user stop that failed leaves the phase Failed/PortConflict; keep the
@@ -1951,7 +1964,8 @@ namespace PiWebTray
                     // identified listener instead.
                     Updater.AppendLog(_config.UpdateLogFile,
                         "stop lock unavailable; killing the identified listener directly");
-                    if (owner.Pid > 4) Sys.KillTree(owner.Pid, owner.StartTime);
+                    if (owner.Pid > 4)
+                        Sys.KillTree(owner.Pid, owner.StartTime, waitForTaskkill: false);
                     ServiceProbe.Invalidate();
                     return;
                 }
@@ -1983,13 +1997,15 @@ namespace PiWebTray
                     if (generation == _stopWorkerGeneration)
                         _stopWorkerRunning = false;
                     ReleaseStopWorkerLock(stopLock);
-                    if (owner.Pid > 4) Sys.KillTree(owner.Pid, owner.StartTime);
+                    if (owner.Pid > 4)
+                        Sys.KillTree(owner.Pid, owner.StartTime, waitForTaskkill: false);
                     ServiceProbe.Invalidate();
                 }
             }
             else
             {
-                if (owner.Pid > 4) Sys.KillTree(owner.Pid, owner.StartTime);
+                if (owner.Pid > 4)
+                    Sys.KillTree(owner.Pid, owner.StartTime, waitForTaskkill: false);
                 ServiceProbe.Invalidate();
             }
         }

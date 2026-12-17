@@ -531,6 +531,38 @@ namespace PiWebTray
             }
         }
 
+        // Tell a waiting helper that the update is abandoned while the tray stays up.
+        // The gate file is kept for the helper to consume; ReleaseUpdateHelperGate
+        // must not delete it.
+        private bool CancelUpdateHelperGate()
+        {
+            string path = _updateHelperGatePath;
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                string directory = Path.GetDirectoryName(path);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                if (File.Exists(path)) File.Delete(path);
+                if (PathSafety.ContainsReparsePoint(path)) return false;
+                using (FileStream stream = new FileStream(path, FileMode.CreateNew,
+                    FileAccess.Write, FileShare.None))
+                {
+                    byte[] data = new UTF8Encoding(false).GetBytes("cancelled");
+                    stream.Write(data, 0, data.Length);
+                }
+                // Keep the gate file until the helper has read and deleted it.
+                _updateHelperGateSignaled = true;
+                return true;
+            }
+            catch (Exception ex)
+            {
+                try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
+                Updater.AppendLog(_config.UpdateLogFile,
+                    "could not cancel update helper gate: " + ex.Message);
+                return false;
+            }
+        }
+
         private void BeginUpdateApply(ReleaseInfo release, string staging)
         {
             // The executable is about to be replaced from this directory. Re-check
@@ -687,7 +719,8 @@ namespace PiWebTray
                 // running while the helper is still waiting. Do not leave the update
                 // form in Applying with its Cancel button disabled indefinitely.
                 Updater.AppendLog(_config.UpdateLogFile,
-                    "tray exit was blocked; clearing the update state");
+                    "tray exit was blocked; cancelling the waiting update helper and clearing the update state");
+                CancelUpdateHelperGate();
                 EndUpdate();
                 BeginModal();
                 try

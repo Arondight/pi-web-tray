@@ -1033,6 +1033,9 @@
   <data name="notify.serviceStoppedBody" xml:space="preserve">
     <value>服務意外結束。點擊通知或圖示重新啟動。</value>
   </data>
+  <data name="notify.serviceStoppedConflictBody" xml:space="preserve">
+    <value>服務意外結束，連接埠 {0} 現已被其他程式佔用。請停止該程式或在設定中修改連接埠。</value>
+  </data>
   <data name="check.portState" xml:space="preserve">
     <value>{0}（接聽中={1}，擁有者={2}）</value>
   </data>
@@ -1060,8 +1063,20 @@
   <data name="sc.portOwner" xml:space="preserve">
     <value>連接埠擁有者</value>
   </data>
+  <data name="sc.portSource.config" xml:space="preserve">
+    <value>連接埠來源 : 設定檔</value>
+  </data>
+  <data name="sc.portSource.tray" xml:space="preserve">
+    <value>連接埠來源 : 執行中的托盤狀態</value>
+  </data>
+  <data name="sc.portSource.recorded" xml:space="preserve">
+    <value>連接埠來源 : 托盤狀態檔記錄的連接埠（正在接聽）</value>
+  </data>
   <data name="prog.portConflictStop" xml:space="preserve">
     <value>連接埠 {0} 被其他程式佔用，未執行停止操作。</value>
+  </data>
+  <data name="prog.restartWaiting" xml:space="preserve">
+    <value>正在等候舊托盤結束（已等待 {0} 秒）…</value>
   </data>
   <data name="settings.title" xml:space="preserve">
     <value>設定</value>

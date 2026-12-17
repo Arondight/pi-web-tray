@@ -1033,6 +1033,9 @@ See {1} for details.</value>
   <data name="notify.serviceStoppedBody" xml:space="preserve">
     <value>The service stopped unexpectedly. Click the notification or icon to restart it.</value>
   </data>
+  <data name="notify.serviceStoppedConflictBody" xml:space="preserve">
+    <value>The service stopped unexpectedly, and port {0} is now used by another program. Stop that program or change the port in Settings.</value>
+  </data>
   <data name="check.portState" xml:space="preserve">
     <value>{0} (listening={1}, owner={2})</value>
   </data>
@@ -1060,8 +1063,20 @@ See {1} for details.</value>
   <data name="sc.portOwner" xml:space="preserve">
     <value>Port owner</value>
   </data>
+  <data name="sc.portSource.config" xml:space="preserve">
+    <value>Port source : configuration file</value>
+  </data>
+  <data name="sc.portSource.tray" xml:space="preserve">
+    <value>Port source : running tray state</value>
+  </data>
+  <data name="sc.portSource.recorded" xml:space="preserve">
+    <value>Port source : recorded port from the tray state file (listening)</value>
+  </data>
   <data name="prog.portConflictStop" xml:space="preserve">
     <value>Port {0} is used by another program; it was not stopped.</value>
+  </data>
+  <data name="prog.restartWaiting" xml:space="preserve">
+    <value>Waiting for the previous tray to exit ({0} s)...</value>
   </data>
   <data name="settings.title" xml:space="preserve">
     <value>Settings</value>
