@@ -47,6 +47,16 @@ namespace PiWebTray
         private Button _save;
         private Button _saveRestart;
         private Font _noteBoldFont;
+        private bool _trayBusy;
+        private bool _portChangeAllowed;
+        private bool _portProbeRunning;
+        private int _portProbeRunningGeneration;
+        private int _portProbeGeneration;
+        private bool _portProbeHasResult;
+        private bool _portProbeOpen;
+        private int _portProbePort = -1;
+        private bool _pendingSave;
+        private bool _pendingSaveRestart;
 
         // Supplied by the tray: whether saving is currently safe (no install, update,
         // service, autostart or network operation is running), and a callback that
@@ -69,20 +79,98 @@ namespace PiWebTray
         // background check proves the listener is foreign.
         internal void SetPortChangeAllowed(bool allow)
         {
-            if (IsDisposed) return;
-            try { _port.Enabled = allow; } catch (Exception) { }
+            _portChangeAllowed = allow;
+            UpdateControlState();
         }
 
         internal void SetBusy(bool busy)
         {
+            _trayBusy = busy;
+            UpdateControlState();
+        }
+
+        private void UpdateControlState()
+        {
             if (IsDisposed) return;
             try
             {
-                if (_save != null) _save.Enabled = !busy;
-                if (_saveRestart != null) _saveRestart.Enabled = !busy;
+                bool probeBusy = _portProbeRunning || _pendingSave;
+                if (_port != null)
+                    _port.Enabled = _portChangeAllowed && !probeBusy && !_trayBusy;
+                if (_save != null) _save.Enabled = !_trayBusy && !probeBusy;
+                if (_saveRestart != null)
+                    _saveRestart.Enabled = !_trayBusy && !probeBusy;
             }
             catch (Exception)
             {
+            }
+        }
+
+        // The occupancy check used to call Net.IsPortOpen synchronously from
+        // SaveSettings, freezing the dialog for up to 300 ms. Run it off the UI
+        // thread and resume the pending save once the result is marshalled back.
+        private void BeginPortOccupancyProbe(int port, bool restart)
+        {
+            if (IsDisposed || _portProbeRunning || _pendingSave) return;
+            try { if (!IsHandleCreated) CreateControl(); } catch (Exception) { }
+            if (!IsHandleCreated)
+            {
+                // No UI handle means there is no message loop to marshal the
+                // completion to. Treat the unknown port as occupied and keep the
+                // dialog open rather than blocking the caller on socket probes.
+                _portProbeHasResult = true;
+                _portProbePort = port;
+                _portProbeOpen = true;
+                return;
+            }
+            int generation = ++_portProbeGeneration;
+            _portProbeRunning = true;
+            _portProbeRunningGeneration = generation;
+            _portProbeHasResult = false;
+            _portProbePort = port;
+            _pendingSave = true;
+            _pendingSaveRestart = restart;
+            UpdateControlState();
+            Thread worker = new Thread(delegate ()
+            {
+                bool open = false;
+                try { open = Net.IsPortOpen(port, 300); } catch (Exception) { }
+                try
+                {
+                    BeginInvoke(new Action(delegate ()
+                    {
+                        if (IsDisposed) return;
+                        if (generation != _portProbeGeneration)
+                        {
+                            if (_portProbeRunningGeneration == generation)
+                                _portProbeRunning = false;
+                            UpdateControlState();
+                            return;
+                        }
+                        _portProbeRunning = false;
+                        _portProbeHasResult = true;
+                        _portProbePort = port;
+                        _portProbeOpen = open;
+                        bool resume = _pendingSave;
+                        bool resumeRestart = _pendingSaveRestart;
+                        _pendingSave = false;
+                        _pendingSaveRestart = false;
+                        UpdateControlState();
+                        if (resume) SaveSettings(resumeRestart);
+                    }));
+                }
+                catch (Exception)
+                {
+                }
+            });
+            worker.IsBackground = true;
+            try { worker.Start(); }
+            catch (Exception)
+            {
+                _portProbeRunning = false;
+                _pendingSave = false;
+                _pendingSaveRestart = false;
+                UpdateControlState();
             }
         }
 
@@ -110,6 +198,7 @@ namespace PiWebTray
             SuspendLayout();
             _config = config;
             _elevated = elevated;
+            _portChangeAllowed = allowPortChange;
 
             Text = L.T("settings.title");
             WindowChrome.Apply(this);
@@ -150,6 +239,16 @@ namespace PiWebTray
             _port.Value = Math.Max(1, Math.Min(65535, config.ConfiguredPort));
             _port.Width = 120;
             _port.Enabled = allowPortChange;
+            _port.ValueChanged += delegate
+            {
+                _portProbeGeneration++;
+                _portProbeHasResult = false;
+                _portProbeOpen = false;
+                _portProbePort = -1;
+                _pendingSave = false;
+                _pendingSaveRestart = false;
+                UpdateControlState();
+            };
             _port.AutoSize = false;
             _port.Anchor = AnchorStyles.Left;
             AddRow(root, 0, L.T("settings.port"), _port);
@@ -338,6 +437,7 @@ namespace PiWebTray
 
             AcceptButton = save;
             CancelButton = cancel;
+            UpdateControlState();
         }
 
         protected override void OnLoad(EventArgs e)
@@ -673,6 +773,7 @@ namespace PiWebTray
 
         private bool SaveSettings(bool restart)
         {
+            if (_pendingSave || _portProbeRunning) return false;
             if (CanSave != null)
             {
                 bool allowed;
@@ -685,9 +786,14 @@ namespace PiWebTray
                 }
             }
             string nodePathRaw = (_nodePath.Text ?? "").Trim();
-            string nodePath = Environment.ExpandEnvironmentVariables(nodePathRaw);
-            if (nodePath.Length > 0)
-                nodePath = Config.ResolvePath(_config.BaseDir, nodePath);
+            string nodePath = "";
+            if (nodePathRaw.Length > 0
+                && !Config.TryResolveNodePath(_config.BaseDir, nodePathRaw, out nodePath))
+            {
+                ShowError(L.T("settings.invalidNodePath"));
+                _nodePath.Focus();
+                return false;
+            }
             if (nodePath.Length > 0 && !File.Exists(nodePath))
             {
                 ShowError(L.T("settings.invalidNodePath"));
@@ -736,8 +842,14 @@ namespace PiWebTray
             if (port != _config.ConfiguredPort)
             {
                 // A cheap occupancy warning; the full owner probe is asynchronous in
-                // the tray and must not freeze this dialog.
-                if (Net.IsPortOpen(port, 300))
+                // the tray and must not freeze this dialog. The occupancy value is
+                // probed in the background and the save resumes on the UI thread.
+                if (!_portProbeHasResult || _portProbePort != port)
+                {
+                    BeginPortOccupancyProbe(port, restart);
+                    return false;
+                }
+                if (_portProbeOpen)
                 {
                     DialogResult answer;
                     EnterModal();

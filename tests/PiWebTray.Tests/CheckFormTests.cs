@@ -1,8 +1,13 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Reflection;
+using System.Text;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
@@ -429,6 +434,171 @@ namespace PiWebTray
             finally
             {
                 try { File.Delete(ini); } catch (Exception) { }
+            }
+        }
+
+        [TestMethod]
+        public void SettingsPortProbeSaveRunsInBackground()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-settings-async-" + Guid.NewGuid().ToString("N"));
+            string ini = Path.Combine(root, "pi-web-tray.ini");
+            try
+            {
+                Directory.CreateDirectory(root);
+                int freePort;
+                TcpListener listener = new TcpListener(IPAddress.Loopback, 0);
+                listener.Start();
+                try { freePort = ((IPEndPoint)listener.LocalEndpoint).Port; }
+                finally { listener.Stop(); }
+                if (freePort == 30141) freePort = freePort == 65535 ? 65534 : freePort + 1;
+
+                Config config = new Config();
+                config.IniPath = ini;
+                config.OutputDir = root;
+                config.Port = 30141;
+                config.ConfiguredPort = 30141;
+                config.Language = L.Auto;
+                config.InstallTag = "latest";
+
+                using (SettingsForm form = new SettingsForm(config, true))
+                {
+                    IntPtr handle = form.Handle;
+                    Assert.AreNotEqual(IntPtr.Zero, handle, "The form needs a handle for the async callback.");
+                    FieldInfo portField = typeof(SettingsForm).GetField("_port",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    NumericUpDown port = (NumericUpDown)portField.GetValue(form);
+                    port.Value = freePort;
+
+                    MethodInfo save = typeof(SettingsForm).GetMethod("SaveSettings",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    Stopwatch elapsed = Stopwatch.StartNew();
+                    object first = save.Invoke(form, new object[] { false });
+                    elapsed.Stop();
+                    Assert.AreEqual(false, first,
+                        "A changed port must start an occupancy probe instead of saving synchronously.");
+                    Assert.IsFalse(form.Saved, "The form must not close before the probe completes.");
+                    Assert.IsTrue(elapsed.ElapsedMilliseconds < 1000,
+                        "Starting the occupancy probe must not block the UI thread.");
+                    Assert.IsFalse(port.Enabled, "The port field must be locked while probing.");
+                    Button saveButton = FindControls<Button>(form).Find(
+                        delegate (Button button) { return button.Text == L.T("settings.save"); });
+                    Assert.IsNotNull(saveButton);
+                    Assert.IsFalse(saveButton.Enabled, "Save must be locked while probing.");
+
+                    Stopwatch wait = Stopwatch.StartNew();
+                    while (!form.Saved && wait.ElapsedMilliseconds < 5000)
+                    {
+                        Application.DoEvents();
+                        Thread.Sleep(10);
+                    }
+                    Assert.IsTrue(form.Saved, "The background probe must resume and finish the save.");
+                    Assert.IsFalse(form.RestartRequested, "A plain Save must not request a restart.");
+                    Assert.AreEqual(freePort, config.ConfiguredPort);
+                    Assert.IsTrue(File.ReadAllText(ini).Contains("Port=" + freePort),
+                        "The probed port must be written to the ini.");
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
+            }
+        }
+
+        [TestMethod]
+        public void QuotedNodePathIsAuthoritativeAcrossConfigAndSettings()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-nodepath-" + Guid.NewGuid().ToString("N"));
+            string[] envNames = new string[]
+            {
+                "PI_WEB_TRAY_HOME", "PI_WEB_TRAY_INSTANCE", "PI_WEB_TRAY_PORT",
+                "PI_WEB_TRAY_LANG", "PI_WEB_TRAY_PORTABLE", "PI_WEB_TRAY_TEST_QUOTED_NODE"
+            };
+            string[] originals = new string[envNames.Length];
+            try
+            {
+                for (int i = 0; i < envNames.Length; i++)
+                    originals[i] = Environment.GetEnvironmentVariable(envNames[i]);
+                Directory.CreateDirectory(root);
+                string nodeDir = Path.Combine(root, "node js");
+                Directory.CreateDirectory(nodeDir);
+                string node = Path.Combine(nodeDir, "node.exe");
+                File.WriteAllBytes(node, new byte[] { 0x4D, 0x5A });
+                string quoted = "\"" + node + "\"";
+
+                Environment.SetEnvironmentVariable("PI_WEB_TRAY_TEST_QUOTED_NODE", quoted);
+                Environment.SetEnvironmentVariable("PI_WEB_TRAY_HOME", root);
+                Environment.SetEnvironmentVariable("PI_WEB_TRAY_INSTANCE", null);
+                Environment.SetEnvironmentVariable("PI_WEB_TRAY_PORT", null);
+                Environment.SetEnvironmentVariable("PI_WEB_TRAY_LANG", null);
+                Environment.SetEnvironmentVariable("PI_WEB_TRAY_PORTABLE", null);
+                string ini = Path.Combine(root, "pi-web-tray.ini");
+                File.WriteAllText(ini,
+                    "Port=30141\nNodePath=%PI_WEB_TRAY_TEST_QUOTED_NODE%\n",
+                    new UTF8Encoding(false));
+
+                Config loaded = Config.Load(false);
+                Assert.IsTrue(string.Equals(node, loaded.NodePath, StringComparison.OrdinalIgnoreCase),
+                    "A quoted %ENV% NodePath must expand to the absolute executable path.");
+                Assert.IsFalse(loaded.NodePathInvalid,
+                    "A quoted and expanded existing NodePath must not be marked invalid.");
+                Assert.AreEqual("%PI_WEB_TRAY_TEST_QUOTED_NODE%", loaded.ConfiguredNodePath);
+                Assert.IsTrue(EnvironmentProbe.HasUsableConfiguredNodePath(loaded),
+                    "A quoted configured NodePath must stay authoritative.");
+                Assert.IsTrue(EnvironmentProbe.NodeCandidates(loaded).Exists(
+                    delegate (string candidate)
+                    {
+                        return string.Equals(candidate, node, StringComparison.OrdinalIgnoreCase);
+                    }), "The quoted configured path must be the first Node candidate.");
+
+                string invalid;
+                Assert.IsFalse(Config.TryResolveNodePath(root, "C:nodejs", out invalid),
+                    "A drive-relative path must not be treated as fully qualified.");
+
+                Config settingsConfig = new Config();
+                settingsConfig.IniPath = ini;
+                settingsConfig.OutputDir = root;
+                settingsConfig.BaseDir = root;
+                settingsConfig.Port = 30141;
+                settingsConfig.ConfiguredPort = 30141;
+                settingsConfig.Language = L.Auto;
+                settingsConfig.InstallTag = "latest";
+                using (SettingsForm form = new SettingsForm(settingsConfig, true))
+                {
+                    TextBox nodeBox = (TextBox)typeof(SettingsForm).GetField("_nodePath",
+                        BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                    nodeBox.Text = quoted;
+                    MethodInfo save = typeof(SettingsForm).GetMethod("SaveSettings",
+                        BindingFlags.Instance | BindingFlags.NonPublic);
+                    Assert.AreEqual(true, save.Invoke(form, new object[] { false }),
+                        "Settings must accept a quoted existing NodePath.");
+                    Assert.IsTrue(form.Saved);
+                }
+                Assert.IsTrue(string.Equals(node, settingsConfig.NodePath, StringComparison.OrdinalIgnoreCase));
+                Assert.AreEqual(quoted, settingsConfig.ConfiguredNodePath);
+
+                Config reloaded = Config.Load(false);
+                Assert.IsTrue(string.Equals(node, reloaded.NodePath, StringComparison.OrdinalIgnoreCase),
+                    "Reloading Settings must keep the quoted NodePath usable.");
+                Assert.AreEqual(quoted, reloaded.ConfiguredNodePath,
+                    "Reloading Settings must preserve the raw quoted NodePath template.");
+                Assert.IsFalse(reloaded.NodePathInvalid);
+                Assert.IsTrue(EnvironmentProbe.HasUsableConfiguredNodePath(reloaded));
+
+                File.WriteAllText(ini,
+                    "Port=30141\nNodePath=C:nodejs\nNodePath=\"" + node + "\"\n",
+                    new UTF8Encoding(false));
+                Config duplicateKeys = Config.Load(false);
+                Assert.IsFalse(duplicateKeys.NodePathInvalid,
+                    "A later valid duplicate NodePath key must clear an earlier invalid key.");
+                Assert.IsTrue(string.Equals(node, duplicateKeys.NodePath, StringComparison.OrdinalIgnoreCase));
+            }
+            finally
+            {
+                for (int i = 0; i < envNames.Length; i++)
+                    Environment.SetEnvironmentVariable(envNames[i], originals[i]);
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
             }
         }
 

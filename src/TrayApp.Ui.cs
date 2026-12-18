@@ -26,6 +26,9 @@ namespace PiWebTray
         {
             internal bool Ok;
             internal string Error = "";
+            internal bool PortRequiresStopped;
+            internal bool PortBusy;
+            internal bool ServiceRunning;
         }
 
         private readonly object _networkLock = new object();
@@ -587,13 +590,15 @@ namespace PiWebTray
             return !trackedServiceOwnsPort || phase == Phase.PortConflict;
         }
 
-        private bool ListenerLooksOurs(bool unknownIsOurs = false)
+        // Runs on a background worker in the settings/network flows: probe one port
+        // without reading the live _port field, so a settings change cannot race it.
+        private bool ProbeListenerLooksOurs(int port, bool unknownIsOurs)
         {
             try
             {
-                if (!Net.IsPortOpen(_port, 200)) return false;
+                if (!Net.IsPortOpen(port, 200)) return false;
                 ServiceProbe.Invalidate();
-                PortOwnerInfo owner = ServiceProbe.Inspect(_port, ExpectedPiWebScript());
+                PortOwnerInfo owner = ServiceProbe.Inspect(port, ExpectedPiWebScript());
                 if (owner == null || owner.CheckFailed || owner.ProbeIncomplete)
                     return unknownIsOurs;
                 return IsOurPiWeb(owner) || TrayOwnsPort(owner);
@@ -649,16 +654,17 @@ namespace PiWebTray
             // commands and the service state disagree, so require a stopped service.
             // Also check an external pi-web listener that this tray did not start;
             // otherwise the dialog would accept a port change and reject it only on OK.
-            bool oldPortListening = Net.IsPortOpen(_port, 200);
             // These are the phases where a service can be alive without a tracked
             // _server handle. Assume the listener is ours until the background
             // owner probe proves otherwise, so the port field starts disabled and
             // the UI thread never waits for netstat/HTTP.
             Phase phaseAtSettings = _phase;
-            bool needOwnerProbe = oldPortListening
-                && NeedsListenerOwnerProbeForPortChange(_phase);
-            bool allowPortChange = CanApplyPortChange(_phase, oldPortListening,
-                TrackedServerAlive(), needOwnerProbe);
+            int portAtSettings = _port;
+            bool needBackgroundPortProbe =
+                NeedsListenerOwnerProbeForPortChange(phaseAtSettings);
+            bool allowPortChange = !needBackgroundPortProbe
+                && CanApplyPortChange(phaseAtSettings, false,
+                    TrackedServerAlive(), false);
 
             SettingsForm form = new SettingsForm(_config, allowPortChange, _elevated);
             form.CanSave = CanSaveSettingsNow;
@@ -669,19 +675,21 @@ namespace PiWebTray
             };
             form.SetBusy(SettingsBusy());
             _settingsForm = form;
-            if (needOwnerProbe)
+            if (needBackgroundPortProbe)
             {
                 form.Shown += delegate
                 {
                     Thread worker = new Thread(delegate ()
                     {
-                        bool portOpenAtProbe = false;
+                        // Conservative until the probe completes: an inconclusive
+                        // or failed probe must leave the port field disabled.
+                        bool portOpenAtProbe = true;
                         bool ownerIsOurs = true;
                         try
                         {
-                            portOpenAtProbe = Net.IsPortOpen(_port, 200);
-                            if (portOpenAtProbe) ownerIsOurs = ListenerLooksOurs(true);
-                            else ownerIsOurs = false;
+                            portOpenAtProbe = Net.IsPortOpen(portAtSettings, 200);
+                            ownerIsOurs = portOpenAtProbe
+                                && ProbeListenerLooksOurs(portAtSettings, true);
                         }
                         catch (Exception) { }
                         try
@@ -689,9 +697,9 @@ namespace PiWebTray
                             form.BeginInvoke(new Action(delegate ()
                             {
                                 if (form.IsDisposed) return;
-                                if (!ownerIsOurs && _phase == phaseAtSettings
-                                    && CanApplyPortChange(_phase, oldPortListening,
-                                        TrackedServerAlive(), false))
+                                if (_phase == phaseAtSettings
+                                    && CanApplyPortChange(_phase, portOpenAtProbe,
+                                        TrackedServerAlive(), ownerIsOurs))
                                 {
                                     form.SetPortChangeAllowed(true);
                                 }
@@ -829,86 +837,96 @@ namespace PiWebTray
                 // the service this tray started may still own the old one. A foreign
                 // program on the old port must not block the configuration change:
                 // changing the port is exactly how the user resolves a conflict.
-                bool currentOldPortListening = Net.IsPortOpen(previousPort, 200);
-                bool currentListenerIsOurs = false;
-                if (NeedsListenerOwnerProbeForPortChange(_phase)
-                    && currentOldPortListening)
-                {
-                    // Re-probe on the final commit path. The background probe
-                    // only keeps the dialog responsive; ownership can change
-                    // while the dialog is open.
-                    currentListenerIsOurs = ListenerLooksOurs(true);
-                }
-                bool canApplyPort = CanApplyPortChange(_phase, currentOldPortListening,
-                    _server != null && !_server.HasExited, currentListenerIsOurs);
-                if (!canApplyPort)
-                {
-                    revertPort();
-                    BeginModal();
-                    try
+                // Port/owner probes and netsh can block for seconds, so run them on
+                // the network-operation worker and commit/revert on its completion.
+                int newPort = _config.Port;
+                bool networkAccess = _config.NetworkAccess;
+                bool elevated = _elevated;
+                Phase phaseAtApply = _phase;
+                bool trackedAlive = TrackedServerAlive();
+                bool started = BeginNetworkOperation(
+                    delegate ()
                     {
-                        MessageBox.Show(L.T("settings.portRequiresStopped"),
-                            L.T("settings.title"),
-                            MessageBoxButtons.OK,
-                            MessageBoxIcon.Warning);
-                    }
-                    finally
-                    {
-                        EndModal();
-                    }
-                    finishSave(true);
-                }
-                else if (_config.NetworkAccess && Net.IsPortOpen(_config.Port, 200))
-                {
-                    // Do not open the firewall for a port that is still owned
-                    // by another program. The Settings dialog already warned
-                    // that the new port is occupied; enable network access only
-                    // after that port is free.
-                    revertPort();
-                    NotifyError(L.T("network.failedTitle"), L.T("network.portBusy"));
-                    finishSave(true);
-                }
-                else if (_config.NetworkAccess)
-                {
-                    // Network access keeps one rule for the current port. Update
-                    // it off the UI thread before committing the port so a failed
-                    // UAC/netsh operation does not leave a stale rule behind.
-                    int newPort = _config.Port;
-                    bool elevated = _elevated;
-                    bool started = BeginNetworkOperation(
-                        delegate ()
+                        bool currentOldPortListening = Net.IsPortOpen(previousPort, 200);
+                        bool currentListenerIsOurs = false;
+                        if (NeedsListenerOwnerProbeForPortChange(phaseAtApply)
+                            && currentOldPortListening)
                         {
+                            // Re-probe on the final commit path. The background probe
+                            // only keeps the dialog responsive; ownership can change
+                            // while the dialog is open.
+                            currentListenerIsOurs = ProbeListenerLooksOurs(previousPort, true);
+                        }
+                        bool canApplyPort = CanApplyPortChange(phaseAtApply,
+                            currentOldPortListening, trackedAlive, currentListenerIsOurs);
+                        if (!canApplyPort)
+                        {
+                            return new NetworkOpResult { Ok = false, PortRequiresStopped = true };
+                        }
+                        if (networkAccess && Net.IsPortOpen(newPort, 200))
+                        {
+                            // Do not open the firewall for a port that is still
+                            // owned by another program. The Settings dialog already
+                            // warned that the new port is occupied; enable network
+                            // access only after that port is free.
+                            return new NetworkOpResult { Ok = false, PortBusy = true };
+                        }
+                        if (networkAccess)
+                        {
+                            // Network access keeps one rule for the current port.
+                            // Update it before committing the port so a failed
+                            // UAC/netsh operation does not leave a stale rule behind.
                             string firewallError;
                             bool ok = Firewall.Configure(true, newPort, elevated,
                                 out firewallError);
                             return new NetworkOpResult { Ok = ok, Error = firewallError };
-                        },
-                        delegate (NetworkOpResult networkResult)
+                        }
+                        return new NetworkOpResult { Ok = true };
+                    },
+                    delegate (NetworkOpResult networkResult)
+                    {
+                        if (networkResult.Ok)
                         {
-                            if (networkResult.Ok)
+                            commitPort();
+                            finishSave(false);
+                        }
+                        else
+                        {
+                            revertPort();
+                            if (networkResult.PortRequiresStopped)
                             {
-                                commitPort();
-                                finishSave(false);
+                                BeginModal();
+                                try
+                                {
+                                    MessageBox.Show(L.T("settings.portRequiresStopped"),
+                                        L.T("settings.title"),
+                                        MessageBoxButtons.OK,
+                                        MessageBoxIcon.Warning);
+                                }
+                                finally
+                                {
+                                    EndModal();
+                                }
+                            }
+                            else if (networkResult.PortBusy)
+                            {
+                                NotifyError(L.T("network.failedTitle"),
+                                    L.T("network.portBusy"));
                             }
                             else
                             {
-                                revertPort();
-                                NotifyError(L.T("network.failedTitle"), networkResult.Error);
-                                finishSave(true);
+                                NotifyError(L.T("network.failedTitle"),
+                                    networkResult.Error);
                             }
-                        });
-                    if (!started)
-                    {
-                        // Another install/update owns the installation lock. Keep
-                        // the old port rather than leaving ini and tray disagreeing.
-                        revertPort();
-                        finishSave(true);
-                    }
-                }
-                else
+                            finishSave(true);
+                        }
+                    });
+                if (!started)
                 {
-                    commitPort();
-                    finishSave(false);
+                    // Another install/update owns the installation lock. Keep
+                    // the old port rather than leaving ini and tray disagreeing.
+                    revertPort();
+                    finishSave(true);
                 }
             }
             else
@@ -949,7 +967,8 @@ namespace PiWebTray
 
         // The phase can temporarily be Checking/NeedsDeps/NeedsNode while a service
         // started by this tray is still alive. Preserve that service on restart too.
-        private bool ServiceRunningForRestart()
+        // Runs on a background worker (network toggle), never on the UI thread.
+        private bool ProbeServiceRunningForRestart(int port)
         {
             if (_phase == Phase.Running || _phase == Phase.RunningUnverified) return true;
             try { if (_server != null && !_server.HasExited) return true; }
@@ -961,7 +980,7 @@ namespace PiWebTray
             // listener, and the replacement would then leave the service down.
             if (_phase == Phase.Checking || _phase == Phase.Starting)
             {
-                try { return Net.IsPortOpen(_port, 200); }
+                try { return Net.IsPortOpen(port, 200); }
                 catch (Exception) { }
             }
 
@@ -971,19 +990,23 @@ namespace PiWebTray
             // inconclusive owner probe as "possibly ours": the old ExitApp will
             // verify again, and choosing --tray-only would leave a service it stops
             // permanently down.
-            return ListenerLooksOurs(true);
+            return ProbeListenerLooksOurs(port, true);
         }
 
-        private bool StartRestartProcess()
+        private bool StartRestartProcess(bool serviceRunning,
+            out string errorTitle, out string errorBody)
         {
-            string arguments = RestartArguments(ServiceRunningForRestart());
+            errorTitle = "";
+            errorBody = "";
+            string arguments = RestartArguments(serviceRunning);
 
             if (_replaceWithStandardUser)
             {
                 if (!Updater.StartStandardUserTray(Application.ExecutablePath,
                         arguments, _config.UpdateLogFile))
                 {
-                    NotifyError(L.T("notify.restartFailed"), Application.ExecutablePath);
+                    errorTitle = L.T("notify.restartFailed");
+                    errorBody = Application.ExecutablePath;
                     return false;
                 }
                 return true;
@@ -991,11 +1014,28 @@ namespace PiWebTray
 
             if (_replaceWithElevated)
             {
-                if (!Sys.RunElevated(Application.ExecutablePath, arguments))
+                Process elevated = Sys.RunElevatedProcess(Application.ExecutablePath,
+                    arguments);
+                if (elevated == null)
                 {
-                    NotifyError(L.T("notify.adminRestartFailed"),
-                        L.T("notify.adminRestartFailedBody"));
+                    errorTitle = L.T("notify.adminRestartFailed");
+                    errorBody = L.T("notify.adminRestartFailedBody");
                     return false;
+                }
+                using (elevated)
+                {
+                    int verifiedPid;
+                    string verifyError;
+                    if (!Updater.WaitForStartedTrayProcess(elevated,
+                            Application.ExecutablePath, 3000, 1000,
+                            out verifiedPid, out verifyError))
+                    {
+                        StopUnverifiedChild(elevated);
+                        errorTitle = L.T("notify.adminRestartFailed");
+                        errorBody = L.T("notify.adminRestartFailedBody")
+                            + (string.IsNullOrEmpty(verifyError) ? "" : " (" + verifyError + ")");
+                        return false;
+                    }
                 }
                 return true;
             }
@@ -1007,19 +1047,24 @@ namespace PiWebTray
                 {
                     if (child == null)
                     {
-                        NotifyError(L.T("notify.restartFailed"), Application.ExecutablePath);
+                        errorTitle = L.T("notify.restartFailed");
+                        errorBody = Application.ExecutablePath;
                         return false;
                     }
-                    // The replacement waits for this tray's mutex, so an early
-                    // exit means it failed before taking over (for example the ACL
-                    // check or config load failed). Keep the old tray alive instead
-                    // of exiting into no tray at all. This is not a full ready
-                    // handshake; the child cannot signal ready until this tray
-                    // releases the mutex.
-                    if (child.WaitForExit(2000))
+                    // The replacement waits for this tray's mutex, so it cannot write
+                    // its state file yet. Verify the new PID, image path and session
+                    // stay healthy before this tray exits; on failure stop the child
+                    // and keep the old tray alive instead of exiting into no tray.
+                    int verifiedPid;
+                    string verifyError;
+                    if (!Updater.WaitForStartedTrayProcess(child,
+                            Application.ExecutablePath, 3000, 1000,
+                            out verifiedPid, out verifyError))
                     {
-                        NotifyError(L.T("notify.restartFailed"),
-                            Application.ExecutablePath + " (exit " + child.ExitCode + ")");
+                        StopUnverifiedChild(child);
+                        errorTitle = L.T("notify.restartFailed");
+                        errorBody = Application.ExecutablePath
+                            + (string.IsNullOrEmpty(verifyError) ? "" : " (" + verifyError + ")");
                         return false;
                     }
                 }
@@ -1027,8 +1072,25 @@ namespace PiWebTray
             }
             catch (Exception ex)
             {
-                NotifyError(L.T("notify.restartFailed"), ex.Message);
+                errorTitle = L.T("notify.restartFailed");
+                errorBody = ex.Message;
                 return false;
+            }
+        }
+
+        private static void StopUnverifiedChild(Process child)
+        {
+            if (child == null) return;
+            try
+            {
+                if (!child.HasExited)
+                {
+                    child.Kill();
+                    try { child.WaitForExit(2000); } catch (Exception) { }
+                }
+            }
+            catch (Exception)
+            {
             }
         }
 
@@ -1176,7 +1238,8 @@ namespace PiWebTray
                     // The listener owner probe and netsh can take seconds; keep them
                     // off the UI thread. The phase can be stale between polls, so
                     // re-check that the listener is ours before opening the firewall.
-                    if (enable && Net.IsPortOpen(port, 200) && !ListenerLooksOurs(false))
+                    if (enable && Net.IsPortOpen(port, 200)
+                        && !ProbeListenerLooksOurs(port, false))
                     {
                         return new NetworkOpResult
                         {
@@ -1202,7 +1265,11 @@ namespace PiWebTray
                             Error = L.T("settings.saveFailed")
                         };
                     }
-                    return new NetworkOpResult { Ok = true };
+                    return new NetworkOpResult
+                    {
+                        Ok = true,
+                        ServiceRunning = ProbeServiceRunningForRestart(port)
+                    };
                 },
                 delegate (NetworkOpResult result)
                 {
@@ -1214,7 +1281,7 @@ namespace PiWebTray
                     }
                     _config.NetworkAccess = enable;
                     UpdateUi();
-                    if (ServiceRunningForRestart()) RestartServer(false);
+                    if (result.ServiceRunning) RestartServer(false);
                     Notify(enable ? L.T("network.enabledTitle") : L.T("network.disabledTitle"),
                         enable ? L.T("network.enabledBody") : L.T("network.disabledBody"));
                 });

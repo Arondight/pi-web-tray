@@ -32,31 +32,21 @@ foreach ($culture in @("zh-Hans", "zh-Hant")) {
 $zip = Join-Path $ArtifactDir "pi-web-tray-$version-win.zip"
 if (Test-Path $zip) { Remove-Item $zip -Force }
 
-$files = @(
-    $exe,
-    (Join-Path $ArtifactDir "pi-web-tray.exe.config"),
-    "README.md",
-    "README.zh-CN.md",
-    "CONTRIBUTING.md",
-    "CODE_OF_CONDUCT.md",
-    "SECURITY.md",
-    "LICENSE",
-    "config"
-) | Where-Object { Test-Path $_ }
+function Resolve-RequiredFile {
+    param([string]$RelativePath)
 
-# Include every generated culture folder (for example zh-Hans).
-$resourceDirs = @(
-    Get-ChildItem -Path $ArtifactDir -Directory -ErrorAction SilentlyContinue |
-        Where-Object { Test-Path (Join-Path $_.FullName "pi-web-tray.resources.dll") }
-)
-$files = @($files) + @($resourceDirs | Select-Object -ExpandProperty FullName)
+    $artifactCandidate = Join-Path $ArtifactDir $RelativePath
+    if (Test-Path -LiteralPath $artifactCandidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $artifactCandidate).Path
+    }
+    $rootCandidate = Join-Path $root $RelativePath
+    if (Test-Path -LiteralPath $rootCandidate -PathType Leaf) {
+        return (Resolve-Path -LiteralPath $rootCandidate).Path
+    }
+    throw "Missing required release file: $RelativePath"
+}
 
-# Record the files owned by the release. The updater uses this list to remove files
-# that disappear in a later release; user settings and logs are never listed.
-$manifestName = "pi-web-tray.files.txt"
-$manifestPath = Join-Path $ArtifactDir $manifestName
-$manifestEntries = New-Object System.Collections.Generic.List[string]
-foreach ($relative in @(
+$requiredRelativePaths = @(
     "pi-web-tray.exe",
     "pi-web-tray.exe.config",
     "README.md",
@@ -66,17 +56,53 @@ foreach ($relative in @(
     "SECURITY.md",
     "LICENSE",
     "config/pi-web-tray.ini"
-)) {
-    $candidate = Join-Path $ArtifactDir $relative
-    if (-not (Test-Path $candidate)) { $candidate = Join-Path $root $relative }
-    if (Test-Path $candidate) { $manifestEntries.Add($relative) }
+)
+$resolvedRequiredFiles = @{}
+foreach ($relative in $requiredRelativePaths) {
+    $resolvedRequiredFiles[$relative] = Resolve-RequiredFile $relative
+}
+
+$configDir = Split-Path -Parent $resolvedRequiredFiles["config/pi-web-tray.ini"]
+if (-not (Test-Path -LiteralPath $configDir -PathType Container)) {
+    throw "Missing required release directory: config"
+}
+
+# Include every generated culture folder (for example zh-Hans).
+$resourceDirs = @(
+    Get-ChildItem -Path $ArtifactDir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { Test-Path (Join-Path $_.FullName "pi-web-tray.resources.dll") }
+)
+
+# Record the files owned by the release. The updater uses this list to remove files
+# that disappear in a later release; user settings and logs are never listed.
+$manifestName = "pi-web-tray.files.txt"
+$manifestPath = Join-Path $ArtifactDir $manifestName
+$manifestEntries = New-Object System.Collections.Generic.List[string]
+foreach ($relative in $requiredRelativePaths) {
+    $manifestEntries.Add($relative)
 }
 foreach ($directory in $resourceDirs) {
     $manifestEntries.Add($directory.Name + "/pi-web-tray.resources.dll")
 }
 [IO.File]::WriteAllText($manifestPath, (($manifestEntries | Sort-Object) -join "`n") + "`n",
     (New-Object System.Text.UTF8Encoding($false)))
-$files = @($files) + $manifestPath
+
+$files = @()
+foreach ($relative in @(
+    "pi-web-tray.exe",
+    "pi-web-tray.exe.config",
+    "README.md",
+    "README.zh-CN.md",
+    "CONTRIBUTING.md",
+    "CODE_OF_CONDUCT.md",
+    "SECURITY.md",
+    "LICENSE"
+)) {
+    $files += $resolvedRequiredFiles[$relative]
+}
+$files += $configDir
+$files += @($resourceDirs | Select-Object -ExpandProperty FullName)
+$files += $manifestPath
 
 Compress-Archive -Path $files -DestinationPath $zip -Force
 

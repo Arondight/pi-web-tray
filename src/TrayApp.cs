@@ -231,6 +231,10 @@ namespace PiWebTray
         // started. Every other exit during Applying is refused: the helper cannot be
         // cancelled safely and may already be replacing files.
         private bool _exitForUpdateApply;
+        // Set when ExitApp already cancelled the update helper, ended the update
+        // state and notified the user after its confirmation gate failed. The
+        // update callback must not repeat that cleanup or show a second dialog.
+        private bool _updateExitGateFailureHandled;
         // A quit signal can be processed by the timer while an exit confirmation is
         // already open. Refuse a nested ExitApp instead of stacking dialogs or exiting
         // behind the first prompt.

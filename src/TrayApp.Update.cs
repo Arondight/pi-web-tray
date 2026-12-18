@@ -699,6 +699,12 @@ namespace PiWebTray
             if (!string.IsNullOrEmpty(error))
             {
                 Updater.AppendLog(_config.UpdateLogFile, "helper start failed: " + error);
+                // The helper may have started after all (for example a UAC prompt took
+                // longer than the start timeout) and be waiting for this process to exit
+                // while holding the update lock. Leave it an explicit cancel gate before
+                // EndUpdate drops the gate path; ReleaseUpdateHelperGate keeps a written
+                // gate so the helper can observe it and abort immediately.
+                CancelUpdateHelperGate();
                 EndUpdate();
                 ShowUpdateError(
                     L.T("update.startFailedTitle"),
@@ -711,9 +717,12 @@ namespace PiWebTray
             // call allowed while the update is in the Applying stage.
             Updater.AppendLog(_config.UpdateLogFile, "helper started; stopping the tray");
             _exitForUpdateApply = true;
+            _updateExitGateFailureHandled = false;
             bool exited = ExitApp(false);
+            bool gateFailureHandled = _updateExitGateFailureHandled;
+            _updateExitGateFailureHandled = false;
             if (!exited) _exitForUpdateApply = false;
-            if (!exited)
+            if (!exited && !gateFailureHandled)
             {
                 // An install confirmation or another exit guard can leave the tray
                 // running while the helper is still waiting. Do not leave the update
@@ -736,7 +745,7 @@ namespace PiWebTray
             }
         }
 
-        private void EndUpdate()
+        private void EndUpdate(bool suppressServiceRestart = false)
         {
             UpdateCancellation cancellation;
             ReleaseUpdateHelperGate();
@@ -767,7 +776,7 @@ namespace PiWebTray
             // accepted or declined; otherwise a service that was running during
             // the check is not preserved when the deferred download begins.
             if (_availableRelease == null) _updateStartedWithServiceRunning = false;
-            if (restartAfterUpdate && _config.AutoRestart
+            if (!suppressServiceRestart && restartAfterUpdate && _config.AutoRestart
                 && CanStartServiceFromProbe(_probe, File.Exists)
                 && (_phase == Phase.Stopped || _phase == Phase.Failed))
             {

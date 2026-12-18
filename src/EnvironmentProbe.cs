@@ -303,9 +303,9 @@ namespace PiWebTray
         // rule in one function also makes the recovery behavior directly testable.
         internal static bool HasUsableConfiguredNodePath(Config config)
         {
-            return config != null
-                && !string.IsNullOrEmpty(config.NodePath)
-                && File.Exists(config.NodePath);
+            if (config == null) return false;
+            string full;
+            return TryGetFullyQualifiedPath(config.NodePath, out full) && File.Exists(full);
         }
 
         private static void DetectNode(Config config, ProbeResult result)

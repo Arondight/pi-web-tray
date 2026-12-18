@@ -171,7 +171,13 @@ namespace PiWebTray
                             case "nodepath":
                                 if (value.Length > 0)
                                 {
-                                    config.NodePath = ResolvePath(config.BaseDir, value);
+                                    string resolvedNode;
+                                    if (TryResolveNodePath(config.BaseDir, value, out resolvedNode))
+                                        config.NodePath = resolvedNode;
+                                    else
+                                    {
+                                        config.NodePath = NormalizeNodePathText(value);
+                                    }
                                     config.ConfiguredNodePath = rawValue;
                                 }
                                 break;
@@ -243,8 +249,19 @@ namespace PiWebTray
             if (string.IsNullOrEmpty(config.ConfiguredLanguage))
                 config.ConfiguredLanguage = L.Auto;
 
-            if (!string.IsNullOrEmpty(config.NodePath) && !File.Exists(config.NodePath))
-                config.NodePathInvalid = true;
+            string resolvedConfiguredNode;
+            if (!string.IsNullOrEmpty(config.NodePath))
+            {
+                if (!TryResolveNodePath(config.BaseDir, config.NodePath, out resolvedConfiguredNode)
+                    || !File.Exists(resolvedConfiguredNode))
+                {
+                    config.NodePathInvalid = true;
+                }
+                else
+                {
+                    config.NodePath = resolvedConfiguredNode;
+                }
+            }
 
             // Manual Config objects (tests/extensions) and old callers may set only
             // the effective fields. Fill the raw display slots with those defaults
@@ -273,6 +290,33 @@ namespace PiWebTray
             }
 
             return config;
+        }
+
+        internal static string NormalizeNodePathText(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            string text = Environment.ExpandEnvironmentVariables(value).Trim();
+            while (text.Length >= 2
+                && ((text[0] == '"' && text[text.Length - 1] == '"')
+                    || (text[0] == '\'' && text[text.Length - 1] == '\'')))
+            {
+                text = text.Substring(1, text.Length - 2).Trim();
+            }
+            return text;
+        }
+
+        // Resolve a configured Node.js path the same way EnvironmentProbe evaluates
+        // candidates: expand %ENV%, strip wrapping quotes, resolve relative paths
+        // against BaseDir, and reject drive-relative paths such as "C:nodejs".
+        internal static bool TryResolveNodePath(string baseDir, string value, out string full)
+        {
+            full = "";
+            string text = NormalizeNodePathText(value);
+            if (text.Length == 0) return false;
+            string candidate = text;
+            if (!Path.IsPathRooted(candidate) && !string.IsNullOrEmpty(baseDir))
+                candidate = Path.Combine(baseDir, candidate);
+            return EnvironmentProbe.TryGetFullyQualifiedPath(candidate, out full);
         }
 
         // Relative config paths are resolved against the executable directory, not

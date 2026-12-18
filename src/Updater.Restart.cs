@@ -25,6 +25,12 @@ namespace PiWebTray
         // not mistaken for a successful update before the new tray's backup cleanup.
         private const int StableTrayMilliseconds = 5000;
 
+        // A standard-user replacement is started while the old tray is still alive,
+        // so its first observable state is a new process waiting on the instance
+        // mutex. A shorter stability window is enough to reject an immediate crash.
+        private const int StandardUserProbeMilliseconds = 10000;
+        private const int StandardUserStableMilliseconds = 1000;
+
         // A standard-user tray must not fall back to a direct child from an elevated
         // helper: Process.Start inherits the helper's full token, even without the
         // runas verb. Direct starts are allowed only when the original tray was
@@ -80,6 +86,7 @@ namespace PiWebTray
             if (!originalElevated && helperElevated)
             {
                 string cmdPath = null;
+                HashSet<int> baselinePids = SnapshotTrayPids(exe);
                 try
                 {
                     if (arguments.Length == 0 && !customEnvironment)
@@ -102,25 +109,20 @@ namespace PiWebTray
 
                     if ((arguments.Length == 0 && !customEnvironment) || cmdPath != null)
                     {
-                        int newPid = WaitForNewTrayPid(dataDir, parentPid, 10000, exe);
-                        if (newPid > 0 && WaitForStableTray(newPid, StableTrayMilliseconds, exe))
-                        {
-                            AppendLog(logPath, "new tray observed after explorer restart");
-                            return true;
-                        }
-                        // Explorer may have launched the tray successfully while
-                        // the state file is unwritable or was not visible in time.
-                        // A live single-instance mutex is stronger evidence of a
-                        // working tray than the state file; starting a second direct
-                        // child here would race it, and a rollback would replace
-                        // files under the tray that just started.
-                        if (TrayInstanceRunning())
+                        int newPid;
+                        if (WaitForVerifiedTray(dataDir, parentPid, 10000, exe,
+                                baselinePids, StableTrayMilliseconds, null, out newPid))
                         {
                             AppendLog(logPath,
-                                "explorer restart not observable, but the tray mutex is held");
+                                "new tray observed after explorer restart: pid=" + newPid);
                             return true;
                         }
-                        AppendLog(logPath, "explorer restart not observed or not stable; falling back");
+                        // A held instance mutex is not proof that the replacement tray
+                        // started: another user or a stale/hung process can own it.
+                        // Report failure so the caller rolls back instead of accepting
+                        // an unverified restart.
+                        AppendLog(logPath,
+                            "explorer restart not observed as a verified tray process");
                     }
                 }
                 catch (Exception ex)
@@ -146,6 +148,7 @@ namespace PiWebTray
             try
             {
                 AppendLog(logPath, "restart: " + exe + " " + arguments);
+                HashSet<int> baselinePids = SnapshotTrayPids(exe);
                 ProcessStartInfo direct = new ProcessStartInfo();
                 direct.FileName = exe;
                 direct.Arguments = arguments;
@@ -156,7 +159,26 @@ namespace PiWebTray
                 using (Process tray = Process.Start(direct))
                 {
                     if (tray == null) return false;
-                    if (WaitForTrayProcess(tray, dataDir, parentPid, 15000, exe)) return true;
+                    int newPid;
+                    if (WaitForVerifiedTray(dataDir, parentPid, 15000, exe,
+                            baselinePids, StableTrayMilliseconds, tray, out newPid))
+                    {
+                        AppendLog(logPath, "new tray verified: pid=" + newPid);
+                        return true;
+                    }
+                    try
+                    {
+                        if (!tray.HasExited)
+                        {
+                            AppendLog(logPath,
+                                "direct restart did not produce a verified tray process; stopping it");
+                            tray.Kill();
+                            try { tray.WaitForExit(2000); } catch (Exception) { }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
                 }
                 AppendLog(logPath, "new tray did not start");
                 return false;
@@ -203,28 +225,162 @@ namespace PiWebTray
             }
         }
 
-        private static bool WaitForTrayProcess(Process tray, string dataDir, int oldPid,
-            int timeoutMs, string expectedExe)
+        private static HashSet<int> SnapshotTrayPids(string expectedExe)
         {
-            DateTime deadline = DateTime.Now.AddMilliseconds(timeoutMs);
-            int newPid = 0;
-            while (DateTime.Now < deadline)
+            HashSet<int> result = new HashSet<int>();
+            if (string.IsNullOrEmpty(expectedExe)) return result;
+            try
             {
-                if (newPid == 0)
-                    newPid = WaitForNewTrayPid(dataDir, oldPid, 250, expectedExe);
-                if (newPid > 0) return WaitForStableTray(newPid, StableTrayMilliseconds, expectedExe);
-                try { if (tray.HasExited) return false; }
-                catch (Exception) { return false; }
+                string exeName = Path.GetFileName(expectedExe);
+                foreach (int pid in NativeProcess.FindSessionProcessIds(exeName,
+                             Sys.CurrentSessionId))
+                {
+                    if (IsExpectedTrayProcess(pid, expectedExe)) result.Add(pid);
+                }
             }
-            // Still alive but no state file (for example an unwritable data directory):
-            // keep it rather than rolling back a working process.
-            try { return !tray.HasExited; } catch (Exception) { return false; }
+            catch (Exception)
+            {
+            }
+            return result;
+        }
+
+        // Wait until a tray process that was not running before the restart is
+        // observable and still healthy after the stability window. A candidate can
+        // come from the new process list (exe + session verified) or from the state
+        // file written by the new tray, but every PID is checked against the full
+        // executable path and the current Windows session.
+        // Verify a process handle returned by a direct/elevated start. The replacement
+        // process waits on the old tray's mutex until this tray exits, so it cannot
+        // write its state file yet. Confirm PID, image path and Windows session stay
+        // valid for a stability window instead of accepting StartHidden/RunElevated
+        // merely because Process.Start returned.
+        internal static bool WaitForStartedTrayProcess(Process process, string expectedExe,
+            int timeoutMs, int stableMs, out int pid, out string error)
+        {
+            pid = 0;
+            error = "";
+            if (process == null)
+            {
+                error = "no process handle";
+                return false;
+            }
+            try { pid = process.Id; }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                return false;
+            }
+            if (pid <= 0)
+            {
+                error = "invalid process id";
+                return false;
+            }
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            DateTime stableSince = DateTime.MinValue;
+            string lastReason = "timed out waiting for a verified tray process";
+            while (DateTime.UtcNow < deadline)
+            {
+                bool exited;
+                try { exited = process.HasExited; }
+                catch (Exception ex)
+                {
+                    error = ex.Message;
+                    return false;
+                }
+                if (exited)
+                {
+                    try { error = "exit " + process.ExitCode; }
+                    catch (Exception) { error = "exited"; }
+                    return false;
+                }
+                if (IsExpectedTrayProcess(pid, expectedExe))
+                {
+                    if (stableSince == DateTime.MinValue) stableSince = DateTime.UtcNow;
+                    if ((DateTime.UtcNow - stableSince).TotalMilliseconds >= stableMs)
+                        return true;
+                }
+                else
+                {
+                    stableSince = DateTime.MinValue;
+                    lastReason = "process did not match the expected tray executable/session";
+                }
+                Thread.Sleep(100);
+            }
+            error = lastReason;
+            return false;
+        }
+
+        private static bool WaitForVerifiedTray(string dataDir, int oldPid, int timeoutMs,
+            string expectedExe, HashSet<int> baselinePids, int stableMs,
+            Process directProcess, out int verifiedPid)
+        {
+            verifiedPid = 0;
+            if (baselinePids == null) baselinePids = new HashSet<int>();
+            DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
+            while (DateTime.UtcNow < deadline)
+            {
+                if (directProcess != null)
+                {
+                    try { if (directProcess.HasExited) return false; }
+                    catch (Exception) { return false; }
+                }
+
+                int statePid = ReadNewStateTrayPid(dataDir, oldPid, expectedExe);
+                if (statePid > 0 && !baselinePids.Contains(statePid))
+                {
+                    if (WaitForStableTray(statePid, stableMs, expectedExe))
+                    {
+                        verifiedPid = statePid;
+                        return true;
+                    }
+                    baselinePids.Add(statePid);
+                }
+
+                foreach (int pid in SnapshotTrayPids(expectedExe))
+                {
+                    if (pid == oldPid || baselinePids.Contains(pid)) continue;
+                    if (WaitForStableTray(pid, stableMs, expectedExe))
+                    {
+                        verifiedPid = pid;
+                        return true;
+                    }
+                    baselinePids.Add(pid);
+                }
+                Thread.Sleep(250);
+            }
+            return false;
+        }
+
+        private static int ReadNewStateTrayPid(string dataDir, int oldPid, string expectedExe)
+        {
+            if (string.IsNullOrEmpty(dataDir)) return 0;
+            string[] paths = new string[]
+            {
+                TrayState.SessionStatePath(dataDir),
+                Path.Combine(dataDir, "state.ini")
+            };
+            foreach (string path in paths)
+            {
+                try
+                {
+                    int pid;
+                    if (!TryReadStatePid(path, out pid)) continue;
+                    if (pid == oldPid || !IsExpectedTrayProcess(pid, expectedExe)) continue;
+                    int session = NativeProcess.SessionId(pid);
+                    if (session < 0 || session != Sys.CurrentSessionId) continue;
+                    return pid;
+                }
+                catch (Exception)
+                {
+                }
+            }
+            return 0;
         }
 
         private static bool WaitForStableTray(int pid, int stableMs, string expectedExe)
         {
-            DateTime stableSince = DateTime.Now;
-            while (DateTime.Now - stableSince < TimeSpan.FromMilliseconds(stableMs))
+            DateTime stableSince = DateTime.UtcNow;
+            while (DateTime.UtcNow - stableSince < TimeSpan.FromMilliseconds(stableMs))
             {
                 if (!IsExpectedTrayProcess(pid, expectedExe)) return false;
                 Thread.Sleep(100);
@@ -234,10 +390,11 @@ namespace PiWebTray
 
         private static bool IsExpectedTrayProcess(int pid, string expectedExe)
         {
-            if (pid <= 0 || !Sys.ProcessAlive(pid)) return false;
-            if (string.IsNullOrEmpty(expectedExe)) return true;
+            if (pid <= 0 || string.IsNullOrEmpty(expectedExe) || !Sys.ProcessAlive(pid))
+                return false;
             try
             {
+                if (NativeProcess.SessionId(pid) != Sys.CurrentSessionId) return false;
                 string image = NativeProcess.ImagePath(pid);
                 if (string.IsNullOrEmpty(image)) return false;
                 return PathSafety.SameFile(image, expectedExe);
@@ -261,7 +418,24 @@ namespace PiWebTray
                 if (string.IsNullOrEmpty(executablePath)) return false;
                 string target = Path.GetDirectoryName(executablePath);
                 if (string.IsNullOrEmpty(target)) return false;
-                return LaunchViaExplorerCommand(target, arguments, logPath) != null;
+
+                HashSet<int> baselinePids = SnapshotTrayPids(executablePath);
+                string cmdPath = LaunchViaExplorerCommand(target, arguments, logPath);
+                if (cmdPath == null) return false;
+
+                int newPid;
+                if (!WaitForVerifiedTray(null, Sys.CurrentProcessId,
+                        StandardUserProbeMilliseconds, executablePath, baselinePids,
+                        StandardUserStableMilliseconds, null, out newPid))
+                {
+                    AppendLog(logPath,
+                        "standard-user restart did not produce a verified tray process");
+                    try { if (File.Exists(cmdPath)) File.Delete(cmdPath); }
+                    catch (Exception) { }
+                    return false;
+                }
+                AppendLog(logPath, "standard-user tray verified: pid=" + newPid);
+                return true;
             }
             catch (Exception)
             {
@@ -455,47 +629,6 @@ namespace PiWebTray
                 || Config.IsEnabled(Environment.GetEnvironmentVariable("PI_WEB_TRAY_NO_NODE"))
                 || Config.IsEnabled(Environment.GetEnvironmentVariable("PI_WEB_TRAY_NO_PIWEB"))
                 || Config.IsEnabled(Environment.GetEnvironmentVariable("PI_WEB_TRAY_NO_PICLI"));
-        }
-
-        private static int WaitForNewTrayPid(string dataDir, int oldPid, int timeoutMs,
-            string expectedExe)
-        {
-            DateTime deadline = DateTime.Now.AddMilliseconds(timeoutMs);
-            string[] paths = new string[]
-            {
-                TrayState.SessionStatePath(dataDir),
-                Path.Combine(dataDir, "state.ini")
-            };
-
-            while (DateTime.Now < deadline)
-            {
-                Thread.Sleep(250);
-                foreach (string path in paths)
-                {
-                    try
-                    {
-                        // This runs inside the elevated helper while the data
-                        // directory is user-writable. Read through a verified handle
-                        // (SafeFile rejects reparse points, hard links and a
-                        // handle/path mismatch): a forged or redirected state file
-                        // must not decide that the replacement tray is alive.
-                        int pid;
-                        if (!TryReadStatePid(path, out pid)) continue;
-                        if (pid == oldPid || !IsExpectedTrayProcess(pid, expectedExe))
-                            continue;
-                        // State is shared by all sessions of this user. Never treat
-                        // a tray from another session as the replacement we started.
-                        int session = NativeProcess.SessionId(pid);
-                        if (session < 0 || session != Sys.CurrentSessionId)
-                            continue;
-                        return pid;
-                    }
-                    catch (Exception)
-                    {
-                    }
-                }
-            }
-            return 0;
         }
 
         // Parse the tray PID recorded in a state file through a verified handle.

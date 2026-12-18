@@ -75,6 +75,10 @@ namespace PiWebTray
             List<string> attempted = new List<string>();
             List<string> backupSources = new List<string>();
             List<string> backupTargets = new List<string>();
+            // Directories created by this copy that did not exist before. If the copy
+            // fails, they must be removed (deepest first) before restoring an old file
+            // that this update replaced with a directory tree.
+            List<string> createdDirectories = new List<string>();
 
             List<string> files = new List<string>(Directory.GetFiles(staging, "*", SearchOption.AllDirectories));
             files.Sort(delegate (string a, string b)
@@ -115,7 +119,27 @@ namespace PiWebTray
                     if (!string.IsNullOrEmpty(parent))
                     {
                         bool parentExisted = Directory.Exists(parent);
-                        Directory.CreateDirectory(parent);
+                        if (!parentExisted)
+                        {
+                            List<string> missing = new List<string>();
+                            string root = Path.GetFullPath(target)
+                                .TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                            string cursor = Path.GetFullPath(parent);
+                            while (!string.IsNullOrEmpty(cursor)
+                                && !Directory.Exists(cursor)
+                                && cursor.Length > root.Length
+                                && cursor.StartsWith(root + Path.DirectorySeparatorChar,
+                                    StringComparison.OrdinalIgnoreCase))
+                            {
+                                missing.Add(cursor);
+                                cursor = Path.GetDirectoryName(cursor);
+                            }
+                            // Track every directory before creating it so a failure
+                            // inside CreateDirectory can still roll back the partial tree.
+                            missing.Reverse();
+                            createdDirectories.AddRange(missing);
+                            Directory.CreateDirectory(parent);
+                        }
                         if (!parentExisted) ProtectOwnerForUpdate(parent, true);
                     }
 
@@ -241,6 +265,18 @@ namespace PiWebTray
                             File.SetAttributes(attempted[i], FileAttributes.Normal);
                             File.Delete(attempted[i]);
                         }
+                    }
+                    catch (Exception) { restored = false; }
+                }
+                // A new directory (for example foo/ replacing an old file foo) must be
+                // removed before the backed-up file can be moved back to the same path.
+                for (int i = createdDirectories.Count - 1; i >= 0; i--)
+                {
+                    try
+                    {
+                        if (Directory.Exists(createdDirectories[i])
+                            && Directory.GetFileSystemEntries(createdDirectories[i]).Length == 0)
+                            Directory.Delete(createdDirectories[i], false);
                     }
                     catch (Exception) { restored = false; }
                 }

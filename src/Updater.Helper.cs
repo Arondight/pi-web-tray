@@ -20,6 +20,18 @@ namespace PiWebTray
 {
     internal static partial class Updater
     {
+        // The non-elevated helper normally reports ready within a few seconds.
+        private const int HelperStartTimeoutMs = 30000;
+        // The elevated helper may sit behind a UAC prompt or a slow antivirus scan.
+        // Give it a much wider window before treating the handshake as failed; a
+        // timeout must also tell the helper to stop waiting for this process so it
+        // does not keep the update lock for the full parent-exit budget.
+        private const int ElevatedHelperStartTimeoutMs = 120000;
+        // The helper's own wait for the old tray to exit. Keep the start timeout
+        // above in sync with this budget: a helper that starts waiting just before
+        // the parent gives up must notice the cancel gate immediately.
+        private const int HelperParentWaitTimeoutMs = 120000;
+
         internal static bool RequiresElevation(string directory)
         {
             if (string.IsNullOrEmpty(directory)) return true;
@@ -179,57 +191,64 @@ namespace PiWebTray
                         return false;
                     }
 
+                    Process helperProcess;
+                    int startTimeoutMs;
                     if (needsElevation)
                     {
                         AppendLog(logPath, "install directory needs administrator rights");
-                        if (!Sys.RunElevated(helper, arguments, false, Sys.SystemDirectory))
+                        helperProcess = Sys.RunElevatedProcess(helper, arguments, false,
+                            Sys.SystemDirectory);
+                        if (helperProcess == null)
                         {
                             error = L.T("update.error.elevationCancelled");
                             AppendLog(logPath, "elevation cancelled");
                             return false;
                         }
+                        startTimeoutMs = ElevatedHelperStartTimeoutMs;
                     }
                     else
                     {
-                        Process helperProcess = Sys.StartHidden(helper, arguments, Sys.SystemDirectory);
+                        helperProcess = Sys.StartHidden(helper, arguments, Sys.SystemDirectory);
                         if (helperProcess == null)
                         {
                             error = L.T("update.error.startHelper");
                             return false;
                         }
-                        try
-                        {
-                            int outcome = WaitForHelperStart(helperProcess, readyEvent, failedEvent, 30000);
-                            if (outcome == 0) return true;
-                            if (outcome == 1)
-                            {
-                                error = L.T("update.error.helperFailed");
-                                AppendLog(logPath, "helper reported an error before it was ready");
-                                return false;
-                            }
-                            error = L.T("update.error.startHelper");
-                            AppendLog(logPath, outcome == 2
-                                ? "helper exited before it reported ready"
-                                : "helper did not report ready");
-                            return false;
-                        }
-                        finally
-                        {
-                            try { helperProcess.Dispose(); } catch (Exception) { }
-                        }
+                        startTimeoutMs = HelperStartTimeoutMs;
                     }
 
-                    int waitOutcome = WaitForHelperStart(null, readyEvent, failedEvent, 30000);
-                    if (waitOutcome == 0) return true;
-                    if (waitOutcome == 1)
+                    try
                     {
-                        error = L.T("update.error.helperFailed");
-                        AppendLog(logPath, "helper reported an error before it was ready");
+                        int waitOutcome = WaitForHelperStart(helperProcess, readyEvent, failedEvent,
+                            startTimeoutMs);
+                        if (waitOutcome == 0) return true;
+                        string reason = waitOutcome == 1
+                            ? "helper reported an error before it was ready"
+                            : (waitOutcome == 2
+                                ? "helper exited before it reported ready"
+                                : "helper did not report ready");
+                        // A helper that timed out may already be waiting for this process
+                        // to exit while holding the update lock. Write the cancel gate so
+                        // it abandons the update immediately instead of keeping the lock
+                        // for its full parent-exit budget, then terminate it when a handle
+                        // is available (best effort: an elevated child may deny Kill).
+                        // A helper that reported failure or already exited will not wait
+                        // for a gate; writing one after it is gone would leave a stale
+                        // "cancelled" file that the next update could mistake for its own.
+                        StopStartedHelper(helperProcess, gateEventName, logPath, reason,
+                            waitOutcome == 3);
+                        if (waitOutcome == 1)
+                        {
+                            error = L.T("update.error.helperFailed");
+                            return false;
+                        }
+                        error = L.T("update.error.startHelper");
                         return false;
                     }
-                    error = L.T("update.error.startHelper");
-                    AppendLog(logPath, "helper did not report ready after elevation");
-                    return false;
+                    finally
+                    {
+                        try { helperProcess.Dispose(); } catch (Exception) { }
+                    }
                 }
             }
             catch (Exception ex)
@@ -301,6 +320,78 @@ namespace PiWebTray
                     }
                 }
             }
+        }
+
+        // Best-effort cancellation for a helper that did not complete the ready
+        // handshake. The tray's normal cancel path uses the same gate format.
+        internal static bool CancelWaitingHelperGate(string gatePath)
+        {
+            if (string.IsNullOrEmpty(gatePath)) return false;
+            try
+            {
+                if (PathSafety.ContainsReparsePoint(gatePath)) return false;
+                string directory = Path.GetDirectoryName(gatePath);
+                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                if (File.Exists(gatePath)) File.Delete(gatePath);
+                using (FileStream stream = new FileStream(gatePath, FileMode.CreateNew,
+                    FileAccess.Write, FileShare.None))
+                {
+                    byte[] data = new UTF8Encoding(false).GetBytes("cancelled");
+                    stream.Write(data, 0, data.Length);
+                }
+                return true;
+            }
+            catch (Exception)
+            {
+                try
+                {
+                    if (!PathSafety.ContainsReparsePoint(gatePath) && File.Exists(gatePath))
+                        File.Delete(gatePath);
+                }
+                catch (Exception) { }
+                return false;
+            }
+        }
+
+        private static void StopStartedHelper(Process helperProcess, string gateEventName,
+            string logPath, string reason, bool cancelGate)
+        {
+            AppendLog(logPath, reason);
+            if (cancelGate)
+            {
+                if (!string.IsNullOrEmpty(gateEventName)
+                    && !CancelWaitingHelperGate(gateEventName))
+                {
+                    AppendLog(logPath, "could not cancel waiting helper through gate");
+                }
+                if (helperProcess != null)
+                {
+                    try
+                    {
+                        if (!helperProcess.HasExited)
+                        {
+                            helperProcess.Kill();
+                            try { helperProcess.WaitForExit(2000); } catch (Exception) { }
+                        }
+                    }
+                    catch (Exception)
+                    {
+                    }
+                }
+            }
+        }
+
+        // Consume a cancel gate that was written after the parent stopped waiting for
+        // the ready handshake. The helper must exit without applying files or showing
+        // a duplicate error, and must not leave the gate behind.
+        private static bool GateCancelRequested(string gateEventName, string logPath)
+        {
+            if (string.IsNullOrEmpty(gateEventName) || !GateCancelled(gateEventName))
+                return false;
+            AppendLog(logPath, "update cancelled by the tray before ready");
+            try { if (File.Exists(gateEventName)) File.Delete(gateEventName); }
+            catch (Exception) { }
+            return true;
         }
 
         private static bool SignalHelperFailed(string staging)
@@ -502,6 +593,12 @@ namespace PiWebTray
 
                 try
                 {
+                    // The parent may have timed out behind a slow UAC prompt and written
+                    // the cancel gate before this helper even acquired the lock. Check it
+                    // before doing any more work, and again before signaling ready, so a
+                    // late helper releases the lock and exits without a second dialog.
+                    if (GateCancelRequested(gateEventName, logPath)) return 1;
+
                     // Validate the target before this process asks the parent to exit.
                     // The ready event below is the parent's signal that it is safe to
                     // stop the service and exit.
@@ -515,6 +612,7 @@ namespace PiWebTray
                                 ? L.T("update.error.notInstallation")
                                 : L.T("update.error.targetMissing"));
                     }
+                    if (GateCancelRequested(gateEventName, logPath)) return 1;
                     if (parentPid > 0 && !SignalHelperReady(staging, logPath))
                     {
                         if (SignalHelperFailed(staging))
@@ -533,7 +631,7 @@ namespace PiWebTray
                     // budget well above that path so a legitimate slow stop is not
                     // mistaken for a dead parent.
                     bool parentCancelled = false;
-                    bool parentExited = WaitForParent(parentPid, 120000,
+                    bool parentExited = WaitForParent(parentPid, HelperParentWaitTimeoutMs,
                         Application.ExecutablePath, gateEventName, out parentCancelled);
                     // The tray writes "cancelled" when its exit was blocked (for example
                     // by an open prompt). It already told the user why; leave silently
@@ -1082,6 +1180,7 @@ namespace PiWebTray
                 {
                     try
                     {
+                        HashSet<int> baselinePids = SnapshotTrayPids(exe);
                         bool started = false;
                         if (args.Length == 0 && !customEnvironment)
                         {
@@ -1104,11 +1203,14 @@ namespace PiWebTray
                         if (started)
                         {
                             // Explorer can accept the request and still fail to run the
-                            // script. Observe the state file before trusting it; otherwise
-                            // a failed update would leave no tray at all.
-                            if (WaitForNewTrayPid(dataDir, 0, 5000, exe) > 0)
+                            // script. Observe a newly created, verified tray process
+                            // before trusting it; otherwise a failed update would leave
+                            // no tray at all while claiming success.
+                            int newPid;
+                            if (WaitForVerifiedTray(dataDir, 0, 5000, exe, baselinePids,
+                                    StandardUserStableMilliseconds, null, out newPid))
                             {
-                                AppendLog(logPath, "started after failure via explorer: " + exe + " " + args);
+                                AppendLog(logPath, "started after failure via explorer: pid=" + newPid);
                                 return;
                             }
                             AppendLog(logPath, "explorer start after failure was not observed; falling back");
@@ -1133,6 +1235,7 @@ namespace PiWebTray
                     return;
                 }
 
+                HashSet<int> directBaseline = SnapshotTrayPids(exe);
                 ProcessStartInfo psi = new ProcessStartInfo();
                 psi.FileName = exe;
                 psi.Arguments = args;
@@ -1142,6 +1245,29 @@ namespace PiWebTray
                 ApplyRestartEnvironment(psi, restartEnvironment);
                 using (Process tray = Process.Start(psi))
                 {
+                    if (tray == null)
+                    {
+                        AppendLog(logPath, "start after failure returned no process");
+                        return;
+                    }
+                    int newPid;
+                    if (!WaitForVerifiedTray(dataDir, 0, 5000, exe, directBaseline,
+                            StandardUserStableMilliseconds, tray, out newPid))
+                    {
+                        AppendLog(logPath, "direct start after failure was not verified; stopping it");
+                        try
+                        {
+                            if (!tray.HasExited)
+                            {
+                                tray.Kill();
+                                try { tray.WaitForExit(2000); } catch (Exception) { }
+                            }
+                        }
+                        catch (Exception)
+                        {
+                        }
+                        return;
+                    }
                 }
                 AppendLog(logPath, "started after failure: " + exe + " " + args);
             }

@@ -127,9 +127,17 @@ namespace PiWebTray
                 CloseInstallForm();
             }
 
-            // Start the replacement only after update/install confirmation, so a
-            // cancelled prompt never leaves an invisible child waiting for a lock.
-            if (restart && !StartRestartProcess()) return false;
+            // Snapshot whether the old service should be restored by the replacement.
+            // The port owner probe during the stop path below can also prove that a
+            // listener started by an older tray is ours; the UI thread must not do
+            // any additional synchronous probing for this decision.
+            bool restartService = false;
+            if (restart)
+            {
+                restartService = _phase == Phase.Running
+                    || _phase == Phase.RunningUnverified
+                    || TrackedServerAlive();
+            }
 
             BeginExitUi();
 
@@ -154,6 +162,20 @@ namespace PiWebTray
                     PortOwnerInfo owner = ServiceProbe.Inspect(_port, ExpectedPiWebScript());
                     bool ownedByTray = TrayOwnsPort(owner);
                     bool ourPiWeb = IsOurPiWeb(owner);
+                    if (restart)
+                    {
+                        // Match ServiceRunningForRestart's conservative rules using
+                        // the owner probe we already have, without another port/process
+                        // probe. A tracked/starting service or an inconclusive owner
+                        // must be restored by the replacement; a proven foreign
+                        // listener must not.
+                        bool ownerUncertain = owner == null || owner.CheckFailed
+                            || owner.ProbeIncomplete;
+                        bool listenerBelongsToService = ownerUncertain || ourPiWeb
+                            || ownedByTray
+                            || _phase == Phase.Checking || _phase == Phase.Starting;
+                        if (listenerBelongsToService) restartService = true;
+                    }
                     if ((owner.IsUnknown || owner.Owner == PortOwner.None
                         || (owner.IsPiWeb && !ourPiWeb)) && !ownedByTray)
                     {
@@ -199,6 +221,10 @@ namespace PiWebTray
             }
             catch (Exception)
             {
+                // An inconclusive probe used to be treated as "possibly ours" by
+                // ServiceRunningForRestart. Preserve that conservative behaviour when
+                // the restarting replacement must decide whether to start the service.
+                if (restart) restartService = true;
             }
 
             // Let a running `pi-web stop` worker release the package directory before
@@ -237,13 +263,37 @@ namespace PiWebTray
                 catch (Exception)
                 {
                 }
-                bool restartService = !_serviceStoppedByUser
+                bool restoreUpdateService = !_serviceStoppedByUser
                     && (_updateStartedWithServiceRunning || _restartAfterUpdate);
-                EndUpdate();
+                _updateExitGateFailureHandled = true;
+                // The service is restored explicitly just below; suppress the
+                // automatic-restart path so it cannot arm a second recovery timer
+                // or show a duplicate auto-restart notification.
+                EndUpdate(true);
                 NotifyWarning(L.T("update.applyFailedTitle"),
                     L.T("update.error.notConfirmed"));
-                if (restartService) RestoreServiceAfterInstall();
+                if (restoreUpdateService) RestoreServiceAfterInstall();
                 return false;
+            }
+
+            // Start the replacement only after every exit guard, the service stop and
+            // the update helper confirmation have succeeded. Starting it earlier left
+            // a child waiting for this process's mutex when a later guard cancelled
+            // the exit. A failure to start must leave the old tray running, restore
+            // the service we stopped and only then report the error.
+            if (restart)
+            {
+                string restartErrorTitle;
+                string restartErrorBody;
+                if (!StartRestartProcess(restartService,
+                        out restartErrorTitle, out restartErrorBody))
+                {
+                    CancelExitUi();
+                    if (restartService && !_serviceStoppedByUser)
+                        RestoreServiceAfterInstall();
+                    NotifyError(restartErrorTitle, restartErrorBody);
+                    return false;
+                }
             }
 
             TrayState.Delete();

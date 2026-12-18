@@ -26,7 +26,10 @@ namespace PiWebTray
                 || name.StartsWith("DOTNET_", StringComparison.OrdinalIgnoreCase);
         }
 
-        private static bool StartElevatedSanitized(ProcessStartInfo psi)
+        // Returns the started process so callers that need to supervise (and
+        // terminate) an elevated helper keep a real handle. The caller owns the
+        // returned Process and must dispose it.
+        private static Process StartElevatedProcessSanitized(ProcessStartInfo psi)
         {
             lock (ElevatedLaunchLock)
             {
@@ -61,10 +64,7 @@ namespace PiWebTray
                         catch (Exception) { }
                     }
 
-                    using (Process child = Process.Start(psi))
-                    {
-                        return child != null;
-                    }
+                    return Process.Start(psi);
                 }
                 finally
                 {
@@ -79,6 +79,14 @@ namespace PiWebTray
                     }
                 }
             }
+        }
+
+        private static bool StartElevatedSanitized(ProcessStartInfo psi)
+        {
+            Process child = StartElevatedProcessSanitized(psi);
+            if (child == null) return false;
+            child.Dispose();
+            return true;
         }
 
         // Resolve Windows tools from the system directory instead of relying on the caller's
@@ -271,6 +279,34 @@ namespace PiWebTray
             catch (Exception)
             {
                 return false;
+            }
+        }
+
+        // Same as RunElevated, but returns the started process handle so callers
+        // can supervise it (the update helper needs to cancel and, when possible,
+        // terminate a helper that never completes its ready handshake).
+        internal static Process RunElevatedProcess(string fileName, string arguments)
+        {
+            return RunElevatedProcess(fileName, arguments, true, null);
+        }
+
+        internal static Process RunElevatedProcess(string fileName, string arguments, bool hidden,
+            string workingDirectory)
+        {
+            try
+            {
+                ProcessStartInfo psi = new ProcessStartInfo();
+                psi.FileName = fileName;
+                psi.Arguments = arguments;
+                if (!string.IsNullOrEmpty(workingDirectory)) psi.WorkingDirectory = workingDirectory;
+                psi.UseShellExecute = true;
+                psi.Verb = "runas";
+                psi.WindowStyle = hidden ? ProcessWindowStyle.Hidden : ProcessWindowStyle.Normal;
+                return StartElevatedProcessSanitized(psi);
+            }
+            catch (Exception)
+            {
+                return null;
             }
         }
 

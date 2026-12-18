@@ -62,15 +62,23 @@ jobs:
         shell: pwsh
         run: .\scripts\package-release.ps1 -ArtifactDir .\artifacts
 
-      - name: Smoke test release archive
+      - name: Verify and smoke test release archive
         shell: pwsh
         run: |
-          $zip = Get-ChildItem artifacts\pi-web-tray-*-win.zip | Select-Object -First 1
-          if ($null -eq $zip) { throw "Release archive was not created" }
+          $projectText = Get-Content .\src\PiWebTray.csproj -Raw
+          $version = [regex]::Match($projectText, '<Version>([^<]+)</Version>').Groups[1].Value.Trim()
+          if ([string]::IsNullOrWhiteSpace($version)) { throw "Could not read <Version> from src\PiWebTray.csproj" }
+          $zipPath = Join-Path "artifacts" "pi-web-tray-$version-win.zip"
+          .\scripts\verify-release.ps1 -ZipPath $zipPath
           $dir = Join-Path $env:RUNNER_TEMP "pi-web-tray-package"
           Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
-          Expand-Archive -Path $zip.FullName -DestinationPath $dir
-          .\scripts\verify.ps1 -ExePath (Join-Path $dir "pi-web-tray.exe")
+          Expand-Archive -Path $zipPath -DestinationPath $dir
+          $extractedExe = Join-Path $dir "pi-web-tray.exe"
+          if (-not (Test-Path -LiteralPath $extractedExe -PathType Leaf)) {
+            throw "Extracted release archive is missing pi-web-tray.exe"
+          }
+          # verify.ps1 runs --check (and the rest of the smoke tests) against the extracted package.
+          .\scripts\verify.ps1 -ExePath $extractedExe
 
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

@@ -12,6 +12,7 @@
 // then falls back to the local HTTP probe.
 
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Text;
@@ -181,6 +182,51 @@ namespace PiWebTray
                 }
             }
             return 0;
+        }
+
+        // Enumerate live processes with the given executable file name in one session.
+        // Used by the restart handshake to confirm that Explorer really started a new
+        // tray instead of trusting the single-instance mutex. Callers still verify the
+        // full image path and session before accepting a PID.
+        internal static int[] FindSessionProcessIds(string exeName, int sessionId)
+        {
+            List<int> result = new List<int>();
+            if (string.IsNullOrEmpty(exeName) || sessionId < 0) return result.ToArray();
+
+            IntPtr snapshot = IntPtr.Zero;
+            try
+            {
+                snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+                if (snapshot == IntPtr.Zero || snapshot == new IntPtr(-1))
+                    return result.ToArray();
+
+                PROCESSENTRY32W entry = new PROCESSENTRY32W();
+                entry.dwSize = (uint)Marshal.SizeOf(typeof(PROCESSENTRY32W));
+                if (!Process32FirstW(snapshot, ref entry)) return result.ToArray();
+
+                do
+                {
+                    if (!string.Equals(entry.szExeFile, exeName,
+                            StringComparison.OrdinalIgnoreCase))
+                        continue;
+                    int pid = (int)entry.th32ProcessID;
+                    if (pid <= 0) continue;
+                    if (SessionId(pid) != sessionId) continue;
+                    result.Add(pid);
+                }
+                while (Process32NextW(snapshot, ref entry));
+            }
+            catch (Exception)
+            {
+            }
+            finally
+            {
+                if (snapshot != IntPtr.Zero && snapshot != new IntPtr(-1))
+                {
+                    try { CloseHandle(snapshot); } catch (Exception) { }
+                }
+            }
+            return result.ToArray();
         }
 
         internal static string ImagePath(int pid)

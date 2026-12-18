@@ -340,6 +340,144 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void CancelWaitingHelperGateWritesCancelAndRejectsJunctions()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-cancel-gate-" + Guid.NewGuid().ToString("N"));
+            string gate = Path.Combine(root, "gate");
+            try
+            {
+                Directory.CreateDirectory(root);
+                Assert.IsTrue(Updater.CancelWaitingHelperGate(gate),
+                    "The timeout path must be able to write a cancel gate.");
+                Assert.IsTrue(Updater.GateCancelled(gate), "The written gate must cancel the helper.");
+                Assert.IsFalse(Updater.GateConfirmed(gate), "A cancel gate must not confirm the update.");
+                File.WriteAllText(gate, "confirmed", new UTF8Encoding(false));
+                Assert.IsTrue(Updater.CancelWaitingHelperGate(gate),
+                    "A later cancel must replace an existing gate.");
+                Assert.IsTrue(Updater.GateCancelled(gate));
+
+                string real = Path.Combine(root, "real");
+                string link = Path.Combine(root, "link");
+                Directory.CreateDirectory(real);
+                string linkedGate = Path.Combine(link, "gate-cancel");
+                File.WriteAllText(Path.Combine(real, "gate-cancel"), "cancelled",
+                    new UTF8Encoding(false));
+                if (SelfTest.CreateJunction(link, real))
+                {
+                    try
+                    {
+                        Assert.IsFalse(Updater.CancelWaitingHelperGate(linkedGate),
+                            "A cancel gate reached through a junction must be rejected before deletion.");
+                        Assert.IsTrue(File.Exists(Path.Combine(real, "gate-cancel")),
+                            "Rejecting a junction gate must not delete the linked target file.");
+                    }
+                    finally
+                    {
+                        try { Directory.Delete(link, false); } catch (Exception) { }
+                    }
+                }
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
+            }
+        }
+
+        [TestMethod]
+        public void UpdateRollbackRemovesNewDirectoryWhenCopyFails()
+        {
+            string root = Path.Combine(Path.GetTempPath(),
+                "pi-web-tray-rollback-fail-" + Guid.NewGuid().ToString("N"));
+            string target = Path.Combine(root, "target");
+            string staging = Path.Combine(root, "staging");
+            string logPath = Path.Combine(root, "update.log");
+            try
+            {
+                Directory.CreateDirectory(target);
+                Directory.CreateDirectory(staging);
+                File.WriteAllText(Path.Combine(target, "old-node.txt"), "old-file");
+                File.WriteAllText(Path.Combine(target, Updater.ManifestName), "old-node.txt\n");
+                string stagedDir = Path.Combine(staging, "old-node.txt");
+                Directory.CreateDirectory(stagedDir);
+                string stagedChild = Path.Combine(stagedDir, "child.txt");
+                File.WriteAllText(stagedChild, "new-child");
+
+                Exception failure = null;
+                using (FileStream lockStream = new FileStream(stagedChild, FileMode.Open,
+                    FileAccess.Read, FileShare.None))
+                {
+                    try { Updater.CopyFiles(staging, target, logPath); }
+                    catch (Exception ex) { failure = ex; }
+                }
+                Assert.IsNotNull(failure, "A locked source file must make CopyFiles fail.");
+                Assert.IsTrue(File.Exists(Path.Combine(target, "old-node.txt")),
+                    "Rollback must restore the old file at the path it occupied before the update.");
+                Assert.IsFalse(Directory.Exists(Path.Combine(target, "old-node.txt")),
+                    "Rollback must remove the empty directory created for the new layout.");
+                Assert.AreEqual("old-file", File.ReadAllText(Path.Combine(target, "old-node.txt")));
+                Assert.AreEqual(0, Directory.GetDirectories(target, ".pi-web-tray-backup-*").Length,
+                    "A complete rollback must remove the temporary backup.");
+            }
+            finally
+            {
+                try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch (Exception) { }
+            }
+        }
+
+        [TestMethod]
+        public void WaitForStartedTrayProcessValidatesProcessAndExit()
+        {
+            string cmd = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+            Assert.IsTrue(File.Exists(cmd), "cmd.exe must exist for the restart verification test.");
+
+            ProcessStartInfo psi = new ProcessStartInfo();
+            psi.FileName = cmd;
+            psi.Arguments = "/c ping -n 30 127.0.0.1 >nul";
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            using (Process child = Process.Start(psi))
+            {
+                Assert.IsNotNull(child);
+                try
+                {
+                    int pid;
+                    string error;
+                    Assert.IsTrue(Updater.WaitForStartedTrayProcess(child, cmd, 3000, 150,
+                        out pid, out error),
+                        "A matching child process must pass verification: " + error);
+                    Assert.AreEqual(child.Id, pid);
+
+                    Assert.IsFalse(Updater.WaitForStartedTrayProcess(child,
+                        typeof(PureLogicTests).Assembly.Location, 400, 50, out pid, out error),
+                        "A process with the wrong image path must not be accepted.");
+                    Assert.IsFalse(string.IsNullOrEmpty(error));
+                }
+                finally
+                {
+                    try { if (!child.HasExited) child.Kill(); } catch (Exception) { }
+                }
+            }
+
+            ProcessStartInfo exitPsi = new ProcessStartInfo();
+            exitPsi.FileName = cmd;
+            exitPsi.Arguments = "/c exit 7";
+            exitPsi.UseShellExecute = false;
+            exitPsi.CreateNoWindow = true;
+            using (Process exited = Process.Start(exitPsi))
+            {
+                Assert.IsNotNull(exited);
+                Assert.IsTrue(exited.WaitForExit(5000), "The test child must exit.");
+                int pid;
+                string error;
+                Assert.IsFalse(Updater.WaitForStartedTrayProcess(exited, cmd, 1000, 50,
+                    out pid, out error), "An already exited child must fail verification.");
+                Assert.IsTrue(error != null && error.Contains("7"),
+                    "The verification error should expose the child exit code: " + error);
+            }
+        }
+
+        [TestMethod]
         public void TaskXmlOwnershipMatchesCurrentUser()
         {
             string sid;
