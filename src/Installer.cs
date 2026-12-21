@@ -286,6 +286,26 @@ namespace PiWebTray
             env["npm_config_registry"] = config.NpmRegistry;
         }
 
+        // Next.js reads npm_config_registry before asking npm for the registry.
+        // Windows 7 and 8.1 need this for the SWC WebAssembly fallback because the
+        // native addon targets Windows 10 and npm.cmd cannot be spawned without a shell.
+        internal static string ServiceNpmRegistry(Config config, ProbeResult probe)
+        {
+            return ServiceNpmRegistry(config, probe, WindowsVersion.Current);
+        }
+
+        internal static string ServiceNpmRegistry(Config config, ProbeResult probe, Version version)
+        {
+            if (version != null && version.Major >= 10) return "";
+            string configured = EnvironmentProbe.NormalizeNpmRegistry(
+                config == null ? null : config.NpmRegistry);
+            if (configured.Length > 0) return configured;
+            string resolved = EnvironmentProbe.NormalizeNpmRegistry(
+                probe == null ? null : probe.EffectiveNpmRegistry);
+            if (resolved.Length > 0) return resolved;
+            return "https://registry.npmjs.org/";
+        }
+
         // npm accepts only package names and optional version selectors here. Reject anything
         // else so a malformed .npmrc value cannot inject extra command-line arguments.
         private static bool IsSafeAllowScriptEntry(string name)

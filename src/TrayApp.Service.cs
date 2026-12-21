@@ -1635,6 +1635,13 @@ namespace PiWebTray
                 // documented address; the tray readiness checks also use 127.0.0.1.
                 psi.EnvironmentVariables["PI_WEB_HOSTNAME"] =
                     _config.NetworkAccess ? "0.0.0.0" : "127.0.0.1";
+                // Next.js asks npm for the registry before downloading its SWC
+                // WebAssembly fallback, but npm is npm.cmd on Windows and cannot be
+                // spawned without a shell. Windows 7 and 8.1 need that fallback
+                // because the native addon targets Windows 10.
+                string registry = Installer.ServiceNpmRegistry(_config, _probe);
+                if (registry.Length > 0)
+                    psi.EnvironmentVariables["npm_config_registry"] = registry;
 
                 // The Proxy setting is deliberately not exported here: it applies only to
                 // Pi Web Tray update traffic. Do not change the Node/pi-web environment.

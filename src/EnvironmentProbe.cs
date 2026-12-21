@@ -39,6 +39,9 @@ namespace PiWebTray
         internal string NpmCliPath = "";
         internal string NpmVersion = "";
         internal string NpmPrefix = "";
+        // Registry passed to the service as npm_config_registry on Windows 7 and
+        // 8.1, where Next.js needs it for its SWC WebAssembly fallback.
+        internal string EffectiveNpmRegistry = "";
 
         internal bool PiWebFound;
         internal string PiWebScript = "";
@@ -146,6 +149,7 @@ namespace PiWebTray
             DetectNode(config, result);
             DetectNpm(config, result);
             DetectNpmPrefix(config, result);
+            DetectNpmRegistry(config, result);
             DetectPiWeb(result);
             DetectPiCli(result, config);
             // The default configuration does not install Pi; an absent config is
@@ -391,6 +395,48 @@ namespace PiWebTray
             }
 
             try { return Path.GetTempPath(); } catch (Exception) { return null; }
+        }
+
+        // npm registry URLs must use an http(s) scheme. Next.js checks
+        // process.env.npm_config_registry with a case-sensitive startsWith('http'),
+        // so normalise the scheme and reject malformed values before handing them on.
+        internal static string NormalizeNpmRegistry(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            string trimmed = value.Trim();
+            Uri parsed;
+            if (!Uri.TryCreate(trimmed, UriKind.Absolute, out parsed)) return "";
+            if (parsed.Scheme != Uri.UriSchemeHttp && parsed.Scheme != Uri.UriSchemeHttps) return "";
+            int schemeEnd = trimmed.IndexOf("://", StringComparison.Ordinal);
+            if (schemeEnd <= 0) return "";
+            return parsed.Scheme + trimmed.Substring(schemeEnd);
+        }
+
+        // Next.js cannot start npm on Windows (npm is npm.cmd), so the tray resolves
+        // the registry itself and passes it as npm_config_registry to the service.
+        // Only Windows 7 and 8.1 need the SWC WebAssembly fallback.
+        private static void DetectNpmRegistry(Config config, ProbeResult result)
+        {
+            if (WindowsVersion.Current.Major >= 10) return;
+            string configured = NormalizeNpmRegistry(config == null ? null : config.NpmRegistry);
+            if (configured.Length > 0)
+            {
+                result.EffectiveNpmRegistry = configured;
+                return;
+            }
+            if (!result.NpmFound || string.IsNullOrEmpty(result.NodePath)
+                || string.IsNullOrEmpty(result.NpmCliPath))
+                return;
+
+            string nodeDir = Path.GetDirectoryName(result.NodePath);
+            IDictionary<string, string> env = nodeDir == null ? null : ProcessRunner.WithPathPrefix(nodeDir);
+            ProcessResult run = ProcessRunner.Run(
+                result.NodePath, Shell.Quote(result.NpmCliPath) + " config get registry",
+                NpmWorkingDirectory(), 20000, null, env);
+            if (!run.Started || run.ExitCode != 0) return;
+
+            string text = NormalizeNpmRegistry(LastMeaningfulLine(run.Output));
+            if (text.Length > 0) result.EffectiveNpmRegistry = text;
         }
 
         private static void DetectNpm(Config config, ProbeResult result)
