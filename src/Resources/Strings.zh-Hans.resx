@@ -361,6 +361,12 @@
   <data name="notify.startFailedBody" xml:space="preserve">
     <value>{0}。请从菜单查看服务日志。</value>
   </data>
+  <data name="notify.stoppedTitle" xml:space="preserve">
+    <value>服务已停止</value>
+  </data>
+  <data name="notify.stoppedBody" xml:space="preserve">
+    <value>端口 {0} 上的服务已停止。</value>
+  </data>
   <data name="notify.stopFailedTitle" xml:space="preserve">
     <value>停止服务失败</value>
   </data>

@@ -626,6 +626,7 @@ namespace PiWebTray
                 InvalidateOwnerCheck();
                 _phase = Phase.Stopped;
                 UpdateUi();
+                CompleteUserStopNotification();
                 if (_installAfterStop)
                 {
                     // StartServer during the stop-for-install recorded the explicit
@@ -682,6 +683,7 @@ namespace PiWebTray
                             _stopOwnerCheckFailures = 0;
                             KillTrackedServer();
                             _phase = Phase.Failed;
+                            _notifyUserStopOnComplete = false;
                             UpdateUi();
                             NotifyError(L.T("notify.stopFailedTitle"),
                                 L.T("notify.stopFailedBody", _port));
@@ -701,6 +703,7 @@ namespace PiWebTray
                         _phase = Phase.PortConflict;
                         _pendingRestart = false;
                         _pendingOpenBrowser = false;
+                        _notifyUserStopOnComplete = false;
                         AbortInstallAfterStop(false);
                         UpdateUi();
                         NotifyPortConflict();
@@ -716,6 +719,7 @@ namespace PiWebTray
                     _phase = Phase.Failed;
                     _pendingRestart = false;
                     _pendingOpenBrowser = false;
+                    _notifyUserStopOnComplete = false;
                     AbortInstallAfterStop(false);
                     UpdateUi();
                     NotifyError(L.T("notify.stopFailedTitle"), L.T("notify.stopFailedBody", _port));
@@ -739,7 +743,7 @@ namespace PiWebTray
                     KillTrackedServer();
                     _phase = Phase.Stopped;
                     UpdateUi();
-                    NotifyUnexpectedServiceStop(true);
+                    if (!CompleteUserStopNotification()) NotifyUnexpectedServiceStop(true);
                 }
                 else if (_phase == Phase.RunningUnverified)
                 {
@@ -749,12 +753,14 @@ namespace PiWebTray
                     _phase = Phase.Stopped;
                     _lastNotified = "";
                     UpdateUi();
+                    CompleteUserStopNotification();
                 }
                 else if (_phase == Phase.PortConflict)
                 {
                     KillTrackedServer();
                     _phase = Phase.Stopped;
                     _lastNotified = "";
+                    _notifyUserStopOnComplete = false;
                     UpdateUi();
                 }
                 else
@@ -801,7 +807,15 @@ namespace PiWebTray
                 }
                 UpdateUi();
                 if (_phase == Phase.Running && openResolved) OpenBrowser();
-                if (_phase == Phase.PortConflict) NotifyPortConflict();
+                if (_phase == Phase.PortConflict)
+                {
+                    _notifyUserStopOnComplete = false;
+                    NotifyPortConflict();
+                }
+                else if (_phase == Phase.Stopped)
+                {
+                    CompleteUserStopNotification();
+                }
                 return;
             }
             if (_phase == Phase.Running)
@@ -841,8 +855,19 @@ namespace PiWebTray
                 KillTrackedServer();
                 _phase = (current.IsUnknown || current.IsPiWeb) ? Phase.PortConflict : Phase.Stopped;
                 UpdateUi();
-                if (unexpectedStop) NotifyUnexpectedServiceStop(portFree);
-                if (_phase == Phase.PortConflict && !unexpectedStop) NotifyPortConflict();
+                if (unexpectedStop)
+                {
+                    if (!CompleteUserStopNotification()) NotifyUnexpectedServiceStop(portFree);
+                }
+                else if (_phase == Phase.PortConflict)
+                {
+                    _notifyUserStopOnComplete = false;
+                    NotifyPortConflict();
+                }
+                else
+                {
+                    CompleteUserStopNotification();
+                }
                 return;
             }
             if (_phase != Phase.Stopped && _phase != Phase.Failed && _phase != Phase.NeedsDeps
@@ -1242,6 +1267,7 @@ namespace PiWebTray
         private void StartServer(bool openBrowser)
         {
             if (_exiting) return;
+            _notifyUserStopOnComplete = false;
             if (AutostartBusy() || Autostart.RepairRunning)
             {
                 _pendingStart = true;
@@ -1734,6 +1760,14 @@ namespace PiWebTray
             StopServer();
         }
 
+        private bool CompleteUserStopNotification()
+        {
+            if (!_notifyUserStopOnComplete) return false;
+            _notifyUserStopOnComplete = false;
+            Notify(L.T("notify.stoppedTitle"), L.T("notify.stoppedBody", _port));
+            return true;
+        }
+
         private void StopServerFromUser()
         {
             if (ForeignUpdateBusy())
@@ -1814,6 +1848,15 @@ namespace PiWebTray
                 _installAfterCheckOpen = false;
             }
 
+            // A --stop signal while the service is already down must stay quiet;
+            // only an active service (or a stale tracked wrapper) is acknowledged
+            // when the stop completes.
+            bool hadActiveService = _phase == Phase.Running
+                || _phase == Phase.RunningUnverified
+                || _phase == Phase.Starting
+                || _phase == Phase.Stopping
+                || TrackedServerAlive();
+            if (hadActiveService) _notifyUserStopOnComplete = true;
             StopServer();
         }
 
@@ -1838,6 +1881,8 @@ namespace PiWebTray
                 if (!Net.IsPortOpen(_port, 200))
                 {
                     KillTrackedServer();
+                    if (_phase == Phase.Installing) _notifyUserStopOnComplete = false;
+                    else CompleteUserStopNotification();
                     return;
                 }
             }
@@ -1860,6 +1905,7 @@ namespace PiWebTray
 
             if (_phase == Phase.Installing)
             {
+                _notifyUserStopOnComplete = false;
                 NotifyWarningOnce("stop-during-install", L.T("notify.installBusyTitle"), L.T("notify.installBusyBody"));
                 return;
             }
@@ -1869,6 +1915,7 @@ namespace PiWebTray
                 KillTrackedServer();
                 _phase = Phase.Stopped;
                 UpdateUi();
+                CompleteUserStopNotification();
                 if (_pendingRestart)
                 {
                     _pendingRestart = false;
@@ -1901,7 +1948,12 @@ namespace PiWebTray
         private void ContinueStopServer(PortOwnerInfo owner)
         {
             // The phase may have changed while the owner check ran
-            if (_phase == Phase.Stopping || _phase == Phase.Installing) return;
+            if (_phase == Phase.Stopping) return;
+            if (_phase == Phase.Installing)
+            {
+                _notifyUserStopOnComplete = false;
+                return;
+            }
 
             if (owner != null && owner.CheckFailed)
             {
@@ -1910,6 +1962,7 @@ namespace PiWebTray
                 // process probe is available again.
                 _pendingRestart = false;
                 _pendingOpenBrowser = false;
+                _notifyUserStopOnComplete = false;
                 HandleOwnerCheckFailure(owner);
                 AbortInstallAfterStop(false);
                 return;
@@ -1926,7 +1979,15 @@ namespace PiWebTray
                 KillTrackedServer();
                 _phase = (owner.IsUnknown || owner.IsPiWeb) ? Phase.PortConflict : Phase.Stopped;
                 UpdateUi();
-                if (_phase == Phase.PortConflict) NotifyPortConflict();
+                if (_phase == Phase.PortConflict)
+                {
+                    _notifyUserStopOnComplete = false;
+                    NotifyPortConflict();
+                }
+                else
+                {
+                    CompleteUserStopNotification();
+                }
                 // When the stop was dispatched through the background owner check, no
                 // caller is left to abort a pending install after the decision; the
                 // foreign-listener verdict is known here, so clean it up now.
@@ -1944,6 +2005,7 @@ namespace PiWebTray
                 // _installAfterStop and the cross-process install lock behind when
                 // there is no continuation path to consume them.
                 if (_installAfterStop) AbortInstallAfterStop(false);
+                _notifyUserStopOnComplete = false;
                 NotifyWarningOnce("stop-worker-busy",
                     L.T("notify.stoppingTitle"), L.T("notify.stoppingBody"));
                 return;
@@ -2081,6 +2143,7 @@ namespace PiWebTray
                 return;
             }
             if (_phase == Phase.Starting || _phase == Phase.Stopping || _phase == Phase.Installing) return;
+            _notifyUserStopOnComplete = false;
             // Restart is an explicit recovery action, not an automatic retry.
             _autoRestartAttempts = 0;
             _pendingRestart = true;

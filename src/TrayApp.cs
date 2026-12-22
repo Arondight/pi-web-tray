@@ -226,6 +226,10 @@ namespace PiWebTray
         // Retry instead of dropping that start request (see RetryPendingStartAfterUpdate).
         private readonly PendingStartAfterUpdate _pendingStartAfterUpdate = new PendingStartAfterUpdate();
         private bool _serviceStoppedByUser;
+        // Set only for an explicit user stop (menu or --stop signal) that has an
+        // active service to stop. Consumed once the stop completes or is superseded,
+        // so internal stops for install, update, restart and exit stay quiet.
+        private bool _notifyUserStopOnComplete;
         private bool _exiting;
         // Set only for the ExitApp call made by the updater after its helper has
         // started. Every other exit during Applying is refused: the helper cannot be
