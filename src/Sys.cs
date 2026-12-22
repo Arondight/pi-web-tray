@@ -358,6 +358,20 @@ namespace PiWebTray
         [DllImport("kernel32.dll")]
         private static extern uint GetCurrentThreadId();
 
+        private const uint PROCESS_QUERY_LIMITED_INFORMATION = 0x1000;
+        private const uint SYNCHRONIZE = 0x00100000;
+        private const uint WAIT_TIMEOUT = 0x00000102;
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr OpenProcess(uint desiredAccess, bool inheritHandle,
+            int processId);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint WaitForSingleObject(IntPtr handle, uint milliseconds);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+
         [DllImport("user32.dll", SetLastError = true)]
         private static extern bool AttachThreadInput(uint attach, uint attachTo, bool attachInput);
 
@@ -415,13 +429,28 @@ namespace PiWebTray
         internal static bool ProcessAlive(int pid)
         {
             if (pid <= 0) return false;
+            IntPtr handle = IntPtr.Zero;
             try
             {
-                using (Process p = Process.GetProcessById(pid)) return !p.HasExited;
+                // Process.GetProcessById().HasExited opens with PROCESS_QUERY_INFORMATION,
+                // which is denied when a standard-user tray checks an elevated replacement.
+                // LIMITED_INFORMATION and SYNCHRONIZE are granted across integrity levels
+                // for the same user, so use them to test whether the process is still running.
+                handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE,
+                    false, pid);
+                if (handle == IntPtr.Zero) return false;
+                return WaitForSingleObject(handle, 0) == WAIT_TIMEOUT;
             }
             catch (Exception)
             {
                 return false;
+            }
+            finally
+            {
+                if (handle != IntPtr.Zero)
+                {
+                    try { CloseHandle(handle); } catch (Exception) { }
+                }
             }
         }
 
