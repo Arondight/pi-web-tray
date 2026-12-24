@@ -178,6 +178,8 @@ namespace PiWebTray
         private const uint Delete = 0x00010000;
         private const uint FileShareReadWriteDelete = 0x00000007;
         private const uint OpenExisting = 3;
+        private const uint FileFlagBackupSemantics = 0x02000000;
+        private const uint FileFlagOpenReparsePoint = 0x00200000;
         private const int FileRenameInformation = 10;
 
         private static FileStream Open(string path)
@@ -271,19 +273,33 @@ namespace PiWebTray
             }
         }
 
-        // Rename through an opened source handle. Native FileRenameInformation with
-        // a null root and a simple filename renames in the source file's current
-        // directory, without re-resolving a destination directory or the process CWD.
+        // Rename through an opened source handle into an opened, verified parent
+        // directory. The destination is only the backup leaf relative to that parent
+        // handle, so a directory spelling swapped after the checks cannot redirect the
+        // backup: the kernel resolves the name against the handle, never the path.
         internal static bool Rotate(string path)
+        {
+            return Rotate(path, null);
+        }
+
+        // beforeRename runs after every check and handle open, immediately before the
+        // native rename. Tests use it to substitute the parent directory at exactly
+        // that race window; production callers pass nothing and behave as before.
+        internal static bool Rotate(string path, Action beforeRename)
         {
             SafeFileHandle sourceHandle = null;
             FileStream source = null;
+            SafeFileHandle parent = null;
             IntPtr information = IntPtr.Zero;
             try
             {
                 if (string.IsNullOrEmpty(path)) return false;
                 string full = Path.GetFullPath(path);
-                string backup = full + ".1";
+                string directory = Path.GetDirectoryName(full);
+                string leaf = Path.GetFileName(full);
+                if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(leaf)) return false;
+                string backupLeaf = leaf + ".1";
+                string backup = Path.Combine(directory, backupLeaf);
                 if (PathSafety.ContainsReparsePoint(full)
                     || PathSafety.ContainsReparsePoint(backup)) return false;
 
@@ -297,26 +313,34 @@ namespace PiWebTray
                 if (!HandleMatchesExpectedPath(source, full)
                     || PathSafety.HasMultipleLinks(source.SafeFileHandle)) return false;
 
-                // A native rename takes the target in NT form. A Win32 absolute path is
-                // rejected (STATUS_OBJECT_NAME_INVALID) and a bare file name only resolves
-                // through the source directory as an implementation detail, so pass the
-                // \??\ path, which every supported Windows version accepts.
-                string name = NativeRenamePath(backup);
-                if (string.IsNullOrEmpty(name)) return false;
+                // Open the destination's parent and verify it before the rename.
+                // OPEN_REPARSE_POINT opens a junction planted at the parent as the
+                // link itself, so the attribute check rejects it instead of following
+                // it into another directory.
+                parent = CreateFileW(directory, GenericRead | GenericWrite,
+                    FileShareReadWriteDelete, IntPtr.Zero, OpenExisting,
+                    FileFlagBackupSemantics | FileFlagOpenReparsePoint, IntPtr.Zero);
+                if (parent.IsInvalid) return false;
+                if (!HandleMatchesExpectedDirectory(parent, directory)) return false;
+
                 // FILE_RENAME_INFORMATION has a variable-length UTF-16 filename. Its
                 // native layout uses an 8-byte HANDLE on x64 and a 4-byte HANDLE on x86.
+                // RootDirectory is the verified parent handle and FileName is only the
+                // relative backup leaf, so no absolute destination is re-resolved.
                 int rootOffset = IntPtr.Size == 8 ? 8 : 4;
                 int lengthOffset = rootOffset + IntPtr.Size;
                 int nameOffset = lengthOffset + sizeof(uint);
                 int structureSize = IntPtr.Size == 8 ? 24 : 16;
-                int size = structureSize + name.Length * sizeof(char);
+                int size = structureSize + backupLeaf.Length * sizeof(char);
                 information = Marshal.AllocHGlobal(size);
                 Marshal.Copy(new byte[size], 0, information, size);
                 Marshal.WriteByte(information, 0, 1); // ReplaceIfExists = TRUE
-                Marshal.WriteIntPtr(information, rootOffset, IntPtr.Zero);
-                Marshal.WriteInt32(information, lengthOffset, name.Length * sizeof(char));
-                Marshal.Copy(name.ToCharArray(), 0,
-                    IntPtr.Add(information, nameOffset), name.Length);
+                Marshal.WriteIntPtr(information, rootOffset, parent.DangerousGetHandle());
+                Marshal.WriteInt32(information, lengthOffset, backupLeaf.Length * sizeof(char));
+                Marshal.Copy(backupLeaf.ToCharArray(), 0,
+                    IntPtr.Add(information, nameOffset), backupLeaf.Length);
+
+                if (beforeRename != null) beforeRename();
 
                 IoStatusBlock statusBlock;
                 int status = NtSetInformationFile(source.SafeFileHandle, out statusBlock,
@@ -332,28 +356,35 @@ namespace PiWebTray
                 if (information != IntPtr.Zero) Marshal.FreeHGlobal(information);
                 if (source != null) source.Dispose();
                 if (sourceHandle != null) sourceHandle.Dispose();
+                if (parent != null) parent.Dispose();
             }
         }
 
-        // NtSetInformationFile expects an object-manager path when the rename target has
-        // no root handle. A Win32 spelling must be mapped to \??\ (UNC shares to
-        // \??\UNC\) or the kernel rejects the name.
-        private static string NativeRenamePath(string path)
+        // The rename destination is resolved against this handle, so it must be the
+        // intended plain directory: not a link, and the same directory object the
+        // verified source path names as its parent.
+        internal static bool HandleMatchesExpectedDirectory(SafeFileHandle handle, string expected)
         {
             try
             {
-                string full = Path.GetFullPath(path);
-                if (full.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase))
-                    return @"\??\UNC\" + full.Substring(8);
-                if (full.StartsWith(@"\\?\", StringComparison.Ordinal))
-                    full = full.Substring(4);
-                if (full.StartsWith(@"\\", StringComparison.Ordinal))
-                    return @"\??\UNC\" + full.Substring(2);
-                return @"\??\" + full;
+                if (handle == null || handle.IsInvalid) return false;
+                if (!PathSafety.IsPlainDirectoryHandle(handle)) return false;
+                string final = FinalPath(handle);
+                if (string.IsNullOrEmpty(final)) return false;
+                expected = Path.GetFullPath(expected);
+                if (!string.Equals(final, expected, StringComparison.OrdinalIgnoreCase))
+                {
+                    // A subst drive or an 8.3 alias can spell the same directory
+                    // differently. Re-check for a planted link before accepting the
+                    // identity match, exactly like the source-path check above.
+                    if (PathSafety.ContainsReparsePoint(expected)) return false;
+                    if (!PathSafety.SameDirectory(handle, expected)) return false;
+                }
+                return !PathSafety.ContainsReparsePoint(final);
             }
             catch (Exception)
             {
-                return "";
+                return false;
             }
         }
     }

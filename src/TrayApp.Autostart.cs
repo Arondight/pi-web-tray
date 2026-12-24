@@ -250,13 +250,13 @@ namespace PiWebTray
             string taskName = "";
             string target = "";
             if (legacyExists && !string.IsNullOrEmpty(legacyCommand)
-                && Autostart.IsUserWritableInstall(legacyCommand))
+                && Autostart.ShouldRepair(legacyCommand))
             {
                 taskName = Autostart.LegacyTaskName;
                 target = legacyCommand;
             }
             else if (currentExists && !string.IsNullOrEmpty(currentCommand)
-                && Autostart.IsUserWritableInstall(currentCommand))
+                && Autostart.ShouldRepair(currentCommand))
             {
                 taskName = Autostart.TaskName;
                 target = currentCommand;
@@ -264,7 +264,7 @@ namespace PiWebTray
             else if ((currentExists || legacyExists)
                 && string.IsNullOrEmpty(currentCommand)
                 && string.IsNullOrEmpty(legacyCommand)
-                && Autostart.IsUserWritableInstall(Application.ExecutablePath))
+                && Autostart.ShouldRepair(Application.ExecutablePath))
             {
                 // XML parsing was unavailable; preserve the old conservative warning
                 // for the currently running installation.

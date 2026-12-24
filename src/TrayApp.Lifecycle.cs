@@ -544,13 +544,14 @@ namespace PiWebTray
         {
             try
             {
-                if (PathSafety.ContainsReparsePoint(_config.LogFile)) return;
                 FileInfo info = new FileInfo(_config.LogFile);
                 if (info.Exists && info.Length > MaxLogBytes)
                 {
-                    string backup = _config.LogFile + ".1";
-                    if (File.Exists(backup)) File.Delete(backup);
-                    File.Move(_config.LogFile, backup);
+                    // Delegate to the handle-bound rotation shared with the log host
+                    // and LogWriter. ReplaceIfExists replaces the stale backup through
+                    // the verified parent handle; a path-based File.Delete/File.Move
+                    // here could race a directory swap and redirect the backup.
+                    LogHost.Rotate(_config.LogFile);
                 }
             }
             catch (Exception)

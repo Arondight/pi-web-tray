@@ -1035,6 +1035,10 @@ namespace PiWebTray
             try
             {
                 string full = Path.GetFullPath(executablePath);
+                // A remote/device install can never be ACL-repaired from here, and
+                // querying it could contact a server. Treat it as unsafe before any
+                // Directory.Exists/ACL query (fail closed for the writable check).
+                if (PathSafety.IsRemoteOrDevice(full)) return true;
                 if (PathSafety.ContainsReparsePoint(full)) return true;
 
                 string directory = Path.GetDirectoryName(full);
@@ -1070,6 +1074,17 @@ namespace PiWebTray
                 // If the ACL cannot be evaluated, fail closed for this security check.
                 return true;
             }
+        }
+
+        // Whether the existing-admin-task audit should offer an ACL repair for a task
+        // target. A remote/device target can never be repaired from this machine and
+        // must not trigger a repair prompt; an empty target has nothing to repair.
+        // Only a local, user-writable installation is repairable.
+        internal static bool ShouldRepair(string path)
+        {
+            if (string.IsNullOrEmpty(path)) return false;
+            if (PathSafety.IsRemoteOrDevice(path)) return false;
+            return IsUserWritableInstall(path);
         }
 
         // Files created by an elevated process are owned by that process's user,
