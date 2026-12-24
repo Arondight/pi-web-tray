@@ -10,13 +10,14 @@ Thanks for taking the time to contribute. This project is a Windows tray applica
 
 ## Development environment
 
-| Tool                       | Requirement                                                                        |
-| -------------------------- | ---------------------------------------------------------------------------------- |
-| Windows                    | 10 or 11 for development (the product targets Windows 7 to 11)                     |
-| Build tool (choose one)    | .NET SDK 8.0 or later **or** Build Tools for Visual Studio 2022 or later (MSBuild) |
-| Build reference assemblies | .NET Framework 4.8 Targeting Pack (included in the Developer Pack)                 |
-| Runtime target             | .NET Framework 4.8; 4.8.1 is compatible where supported                            |
-| IDE (optional)             | Visual Studio 2022 or later with the .NET desktop development workload             |
+| Tool                       | Requirement                                                                              |
+| -------------------------- | ---------------------------------------------------------------------------------------- |
+| Windows                    | 10 or 11 for development (the product targets Windows 7 to 11)                           |
+| Build tool                 | .NET SDK 8.0 or later (required by the SDK-style projects; MSBuild alone is unsupported) |
+| Build reference assemblies | .NET Framework 4.8 Targeting Pack (included in the Developer Pack)                       |
+| Node.js                    | 22.19 or later for documentation formatting and the real-Node smoke fixture              |
+| Runtime target             | .NET Framework 4.8; 4.8.1 is compatible where supported                                  |
+| IDE (optional)             | Visual Studio 2022 or later with the .NET desktop development workload                   |
 
 The application targets .NET Framework 4.8, not .NET 8. Visual Studio is optional. If you use it, open `PiWebTray.sln`; otherwise build from a terminal:
 
@@ -38,9 +39,12 @@ The unit tests can run from any shell on a supported build host. `verify.ps1` ha
 .\scripts\verify.ps1 -ExePath .\artifacts\pi-web-tray.exe
 ```
 
+The smoke script runs the isolated real-Node fixture when Node 22.19 or later is available and skips it otherwise. Use `-RequireNodeFixture` to make a missing or old Node runtime a hard failure; CI requires the fixture for both the artifact and the extracted release package. The fixture uses only temporary copies and controlled offline npm/Pi Web scripts.
+
 Useful individual checks:
 
 ```powershell
+.\scripts\verify-build.ps1
 dotnet test .\tests\PiWebTray.Tests\PiWebTray.Tests.csproj -c Release
 pwsh -NoProfile -ExecutionPolicy Bypass -File .\scripts\check-compat.ps1 -ArtifactDir .\artifacts
 .\artifacts\pi-web-tray.exe --lang-check
@@ -71,9 +75,10 @@ Before a release, manually check:
 ## Formatting
 
 - C# and project files: `dotnet format .\PiWebTray.sln --no-restore`
-- Documentation (Markdown, YAML, JSON): `npx --yes prettier@3.9.6 --write "**/*.{md,yml,yaml,json}"`
+- Documentation tools: restore the exact lockfile dependencies with `npm ci --ignore-scripts --no-audit --no-fund`.
+- Documentation (Markdown, YAML, JSON): `npx --no-install prettier --write "**/*.{md,yml,yaml,json}"`.
 
-Run both before committing. `.prettierignore` excludes C# sources, build output, binary assets and configuration files; `dotnet format` uses `.editorconfig` and `Directory.Build.props`.
+Run both formatters before committing. `.prettierignore` excludes C# sources, build output, binary assets and configuration files; `dotnet format` uses `.editorconfig` and `Directory.Build.props`. Keep `package-lock.json` and `tests/PiWebTray.Tests/packages.lock.json` in sync when changing their respective dependencies; CI restores both in locked mode and never downloads a formatter through `npx`.
 
 ## Coding guidelines
 

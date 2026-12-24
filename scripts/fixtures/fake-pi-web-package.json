@@ -1,0 +1,8 @@
+{
+  "name": "@agegr/pi-web",
+  "version": "1.0.0",
+  "private": true,
+  "bin": {
+    "pi-web": "bin/pi-web.js"
+  }
+}

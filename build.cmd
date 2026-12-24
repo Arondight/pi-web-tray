@@ -2,10 +2,9 @@
 rem ============================================================
 rem  Pi Web Tray - build script
 rem
-rem  Build with either the .NET SDK 8.0+ or MSBuild from
-rem  Build Tools for Visual Studio 2022 or later. Both require the
+rem  Build the SDK-style projects with .NET SDK 8.0 or later and the
 rem  .NET Framework 4.8 Targeting Pack. An IDE is not required.
-rem  The 8.0+ version is the SDK build tool, not the app target.
+rem  Visual Studio MSBuild without a .NET SDK is not supported.
 rem  The project targets .NET Framework 4.8, so the resulting exe
 rem  runs on Windows 7 SP1 and newer (with the
 rem  .NET Framework 4.8 runtime installed).
@@ -39,21 +38,18 @@ if exist "%APPBIN%" (
     )
 )
 
-rem A machine can have the .NET runtime without an SDK. Check for an SDK, not
-rem merely the dotnet host; otherwise the MSBuild fallback below is unreachable.
-dotnet --list-sdks 2>nul | findstr /r "." >nul
-if not errorlevel 1 goto build_dotnet
-
-set "MSBUILD="
-set "VSWHERE=%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe"
-if exist "%VSWHERE%" for /f "usebackq delims=" %%i in (`"%VSWHERE%" -latest -products * -requires Microsoft.Component.MSBuild -find MSBuild\**\Bin\MSBuild.exe`) do set "MSBUILD=%%i"
-if not defined MSBUILD goto no_toolchain
-
-echo [i] dotnet not found, using MSBuild:
-echo     %MSBUILD%
-"%MSBUILD%" "PiWebTray.sln" /t:Restore,Build /p:Configuration=%CONFIG% /nologo /v:minimal
-if errorlevel 1 goto failed
-goto package
+rem A machine can have the .NET runtime without an SDK. Locate the host first,
+rem then require both a successful query and a numeric SDK version. Do not use a
+rem missing-command pipeline: its exit code can hide a failed or absent dotnet.
+where dotnet >nul 2>nul
+if errorlevel 1 goto no_toolchain
+dotnet --list-sdks >nul 2>nul
+if errorlevel 1 goto no_toolchain
+for /f "usebackq tokens=1" %%v in (`dotnet --list-sdks 2^>nul`) do (
+    call :validate_sdk_version "%%v"
+    if not errorlevel 1 goto build_dotnet
+)
+goto no_toolchain
 
 :build_dotnet
 dotnet build "PiWebTray.sln" -c %CONFIG% --nologo -v:minimal --no-incremental
@@ -94,9 +90,9 @@ echo tests : dotnet test tests\PiWebTray.Tests\PiWebTray.Tests.csproj -c %CONFIG
 goto done
 
 :no_toolchain
-echo [x] No build toolchain found.
-echo     Install the .NET SDK 8.0+ with the .NET Framework 4.8 Targeting Pack,
-echo     or Build Tools for Visual Studio 2022 or later with the Targeting Pack.
+echo [x] A compatible .NET SDK is required to build these SDK-style projects.
+echo     Install .NET SDK 8.0 or later with the .NET Framework 4.8 Targeting Pack.
+echo     Visual Studio MSBuild without a .NET SDK is not supported.
 set "EXITCODE=1"
 goto done
 
@@ -109,3 +105,9 @@ set "EXITCODE=1"
 if defined NO_PAUSE exit /b %EXITCODE%
 pause
 exit /b %EXITCODE%
+
+:validate_sdk_version
+rem A numeric major.minor.patch is required; optional SDK suffixes are allowed.
+rem This pipeline never contains a potentially missing executable.
+echo(%~1| findstr /r "^[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*[0-9A-Za-z.+_-]*$" >nul
+exit /b %errorlevel%

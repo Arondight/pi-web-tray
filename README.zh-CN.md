@@ -190,12 +190,9 @@ Windows 7 SP1 没有官方的 Node.js 22 构建。**下载 Node.js** 会在确�
 
 ## 从源码构建
 
-构建工具二选一：
+构建需要 **.NET SDK 8.0 或更高版本**，因为项目使用 `Microsoft.NET.Sdk`。不支持在没有 .NET SDK 的情况下仅使用 Visual Studio MSBuild 构建。
 
-- **.NET SDK 8.0 或更高版本**（推荐命令行构建），或
-- **Build Tools for Visual Studio 2022 或更高版本**（仅使用 MSBuild）。
-
-两者都需要 **.NET Framework 4.8 Targeting Pack**；独立的 **.NET Framework 4.8 Developer Pack** 已包含它。
+还需要 **.NET Framework 4.8 Targeting Pack**；独立的 **.NET Framework 4.8 Developer Pack** 已包含它。
 
 构建主机必须是 Windows 10/11（或 Windows Server CI runner）。兼容性检查脚本还需要 PowerShell 7。
 

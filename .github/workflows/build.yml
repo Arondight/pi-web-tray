@@ -22,6 +22,11 @@ jobs:
       - name: Check out
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Set up Node.js for fixture and formatting
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d682002b
+        with:
+          node-version: "22.19.0"
+
       - name: Set up .NET SDK
         uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
@@ -30,9 +35,23 @@ jobs:
       - name: Show toolchain
         shell: pwsh
         run: |
+          node --version
+          npm --version
           dotnet --info
           Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' |
             Select-Object Version, Release
+
+      - name: Restore locked test packages
+        shell: pwsh
+        run: dotnet restore .\tests\PiWebTray.Tests\PiWebTray.Tests.csproj --locked-mode --nologo
+
+      - name: Restore documentation tools
+        shell: pwsh
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Verify build tool routing
+        shell: pwsh
+        run: .\scripts\verify-build.ps1
 
       - name: Build
         shell: cmd
@@ -48,7 +67,7 @@ jobs:
 
       - name: Check documentation formatting
         shell: pwsh
-        run: npx --yes prettier@3.9.6 --check "**/*.{md,yml,yaml,json}"
+        run: npx --no-install prettier --check "**/*.{md,yml,yaml,json}"
 
       - name: Unit tests
         shell: pwsh
@@ -56,7 +75,7 @@ jobs:
 
       - name: Smoke tests
         shell: pwsh
-        run: .\scripts\verify.ps1 -ExePath .\artifacts\pi-web-tray.exe
+        run: .\scripts\verify.ps1 -ExePath .\artifacts\pi-web-tray.exe -RequireNodeFixture
 
       - name: Package release candidate
         shell: pwsh
@@ -77,8 +96,8 @@ jobs:
           if (-not (Test-Path -LiteralPath $extractedExe -PathType Leaf)) {
             throw "Extracted release archive is missing pi-web-tray.exe"
           }
-          # verify.ps1 runs --check (and the rest of the smoke tests) against the extracted package.
-          .\scripts\verify.ps1 -ExePath $extractedExe
+          # verify.ps1 runs the real Node fixture and the other smoke tests against the extracted package.
+          .\scripts\verify.ps1 -ExePath $extractedExe -RequireNodeFixture
 
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

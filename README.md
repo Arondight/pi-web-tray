@@ -190,12 +190,9 @@ The application also accepts internal flags (`--restart`, `--apply-update`, `--l
 
 ## Build from source
 
-Choose one build tool:
+Building requires **.NET SDK 8.0 or later** because the projects use `Microsoft.NET.Sdk`. Visual Studio MSBuild without a .NET SDK is not supported.
 
-- **.NET SDK 8.0 or later** (recommended for command-line builds), or
-- **Build Tools for Visual Studio 2022 or later** (MSBuild only).
-
-Either tool requires the **.NET Framework 4.8 Targeting Pack**. The standalone **.NET Framework 4.8 Developer Pack** includes it.
+The **.NET Framework 4.8 Targeting Pack** is also required. The standalone **.NET Framework 4.8 Developer Pack** includes it.
 
 The build host must be Windows 10/11 (or the Windows Server CI runner). The compatibility check script also requires PowerShell 7.
 

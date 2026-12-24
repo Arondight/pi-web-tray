@@ -7,3 +7,17 @@ updates:
     open-pull-requests-limit: 5
     commit-message:
       prefix: "ci"
+  - package-ecosystem: "npm"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
+  - package-ecosystem: "nuget"
+    directory: "/tests/PiWebTray.Tests"
+    schedule:
+      interval: "monthly"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "build"
