@@ -37,6 +37,8 @@ namespace PiWebTray
         // (rename + new file) or an in-place rewrite changes at least one of them.
         private DateTime _creationUtc = DateTime.MinValue;
         private byte[] _headBytes;
+        private FileStream _reader;
+        private StreamReader _textReader;
 
         internal LogForm(string path, string title)
         {
@@ -181,7 +183,7 @@ namespace PiWebTray
             _state.Text = state;
         }
 
-        private void RefreshLog(bool force)
+        internal void RefreshLog(bool force)
         {
             if (_paused && !force) return;
 
@@ -196,6 +198,7 @@ namespace PiWebTray
                     _appliedFilter = null;
                     _creationUtc = DateTime.MinValue;
                     _headBytes = null;
+                    CloseReader();
                     if (force)
                     {
                         _text.Text = "";
@@ -347,10 +350,12 @@ namespace PiWebTray
         {
             reset = false;
             nextOffset = _readOffset;
-            if (_readOffset < 0 || length < _readOffset
+            if (_reader == null || _textReader == null || _readOffset < 0
+                || length < _readOffset
                 || (_creationUtc != DateTime.MinValue && creationUtc != _creationUtc))
             {
                 reset = true;
+                CloseReader();
                 return "";
             }
             if (length == _readOffset) return "";
@@ -359,16 +364,32 @@ namespace PiWebTray
                 if (stream == null || stream.Length < _readOffset || !HeadMatches(stream))
                 {
                     reset = true;
+                    CloseReader();
                     return "";
                 }
-                stream.Seek(_readOffset, SeekOrigin.Begin);
-                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
-                {
-                    string text = reader.ReadToEnd();
-                    nextOffset = stream.Position;
-                    return text;
-                }
             }
+            try
+            {
+                // This reader belongs to the verified file identity and preserves the
+                // decoder/BOM state when a character spans two refreshes.
+                string text = _textReader.ReadToEnd();
+                nextOffset = _reader.Position;
+                return text;
+            }
+            catch (Exception)
+            {
+                reset = true;
+                CloseReader();
+                return "";
+            }
+        }
+
+        private void CloseReader()
+        {
+            if (_textReader != null) _textReader.Dispose();
+            if (_reader != null) _reader.Dispose();
+            _textReader = null;
+            _reader = null;
         }
 
         // The first bytes of a log never change unless the file was replaced or
@@ -417,23 +438,61 @@ namespace PiWebTray
         private string ReadTail(out long nextOffset)
         {
             nextOffset = _readOffset;
-            using (FileStream stream = OpenVerified())
+            CloseReader();
+            _reader = OpenVerified();
+            if (_reader == null) return null;
+            try
             {
-                if (stream == null) return null;
-                long start = Math.Max(0, stream.Length - TailBytes);
-                // Capture the identity bytes before the reader takes (and later closes)
-                // the stream: StreamReader(Stream, Encoding, bool) does not leave it open.
-                _headBytes = ReadHead(stream);
-                stream.Seek(start, SeekOrigin.Begin);
-                string text;
-                using (StreamReader reader = new StreamReader(stream, Encoding.UTF8, true))
+                long length = _reader.Length;
+                long start = Math.Max(0, length - TailBytes);
+                bool truncated = start > 0;
+                // Capture the identity bytes before the persistent reader starts.
+                _headBytes = ReadHead(_reader);
+                if (!truncated && length < 3)
                 {
-                    text = reader.ReadToEnd();
-                    nextOffset = stream.Position;
+                    // StreamReader decides whether a BOM exists during its first read.
+                    // If the file was empty, or a BOM prefix is still split, defer the
+                    // reader so the next refresh can make that decision with enough bytes.
+                    _reader.Seek(0, SeekOrigin.Begin);
+                    int first = _reader.ReadByte();
+                    if (first < 0 || first == 0xEF)
+                    {
+                        bool prefix = first < 0;
+                        if (first == 0xEF)
+                        {
+                            int second = _reader.ReadByte();
+                            prefix = second < 0 || second == 0xBB;
+                        }
+                        if (prefix)
+                        {
+                            nextOffset = 0;
+                            return "";
+                        }
+                    }
                 }
+                if (truncated)
+                {
+                    // A byte cap may land inside a UTF-8 sequence. Move back over
+                    // continuation bytes so the whole character remains in the tail.
+                    for (int moved = 0; moved < 3 && start > 0; moved++)
+                    {
+                        _reader.Seek(start, SeekOrigin.Begin);
+                        if ((_reader.ReadByte() & 0xC0) != 0x80) break;
+                        start--;
+                    }
+                }
+                _reader.Seek(start, SeekOrigin.Begin);
+                _textReader = new StreamReader(_reader, Encoding.UTF8, true);
+                string text = _textReader.ReadToEnd();
+                nextOffset = _reader.Position;
                 text = NormalizeLineEndings(text);
-                if (start > 0) text = L.T("log.truncated") + Environment.NewLine + text;
+                if (truncated) text = L.T("log.truncated") + Environment.NewLine + text;
                 return text;
+            }
+            catch (Exception)
+            {
+                CloseReader();
+                return null;
             }
         }
 
@@ -459,6 +518,7 @@ namespace PiWebTray
             int cut = text.Length - TailBytes;
             int newline = text.IndexOf((char)10, cut);
             if (newline >= 0 && newline + 1 < text.Length) cut = newline + 1;
+            if (cut > 0 && cut < text.Length && char.IsLowSurrogate(text[cut])) cut--;
             return text.Substring(cut);
         }
 
@@ -541,6 +601,7 @@ namespace PiWebTray
             if (disposing)
             {
                 try { _timer.Stop(); _timer.Dispose(); } catch (Exception) { }
+                CloseReader();
                 if (_textFont != null)
                 {
                     try { _textFont.Dispose(); } catch (Exception) { }

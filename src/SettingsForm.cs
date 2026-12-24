@@ -451,7 +451,12 @@ namespace PiWebTray
         // CreateGraphics works on Windows 7-11; DeviceDpi may still report 96.
         private void ApplyInitialLayout()
         {
-            FormLayout.FitToWorkingArea(this);
+            ApplyInitialLayout(Screen.FromControl(this).WorkingArea);
+        }
+
+        internal void ApplyInitialLayout(Rectangle workingArea)
+        {
+            FormLayout.FitToWorkingArea(this, workingArea);
             double scale = 1.0;
             try
             {
@@ -464,10 +469,15 @@ namespace PiWebTray
             AlignLabels(scale);
             _port.Width = (int)Math.Round(120 * scale);
             _language.Width = (int)Math.Round(220 * scale);
-            FitInitialHeight();
+            FitInitialHeight(workingArea);
         }
 
         private void FitInitialHeight()
+        {
+            FitInitialHeight(Screen.FromControl(this).WorkingArea);
+        }
+
+        private void FitInitialHeight(Rectangle workingArea)
         {
             try
             {
@@ -478,9 +488,8 @@ namespace PiWebTray
                 int desired = _root.PreferredSize.Height + _outer.Padding.Vertical
                     + _buttons.PreferredSize.Height + _buttons.Margin.Vertical;
                 int chrome = Height - ClientSize.Height;
-                Rectangle working = Screen.FromControl(this).WorkingArea;
-                int maxClient = Math.Max(360, working.Height - chrome - 20);
-                int height = Math.Max(MinimumSize.Height - chrome, Math.Min(desired, maxClient));
+                int height = FormLayout.FitClientHeight(desired, MinimumSize.Height,
+                    chrome, workingArea.Height);
                 if (height > 0 && height != ClientSize.Height)
                 {
                     ClientSize = new Size(ClientSize.Width, height);
@@ -894,6 +903,13 @@ namespace PiWebTray
             {
                 ShowError(L.T("settings.saveFailed"));
                 return false;
+            }
+            foreach (string key in new[]
+            {
+                "Port", "AutoInstall", "InstallPi", "AutoRestart", "AutoCheckUpdates", "InstallTag"
+            })
+            {
+                Config.ClearIssue(_config, key, "ini");
             }
 
             _config.ConfiguredPort = port;

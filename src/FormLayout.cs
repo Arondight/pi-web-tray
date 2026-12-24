@@ -18,9 +18,21 @@ namespace PiWebTray
             if (form == null || form.IsDisposed) return;
             try
             {
-                Rectangle working = Screen.FromControl(form).WorkingArea;
-                int maxOuterWidth = Math.Max(320, working.Width - 20);
-                int maxOuterHeight = Math.Max(240, working.Height - 20);
+                FitToWorkingArea(form, Screen.FromControl(form).WorkingArea);
+            }
+            catch (Exception)
+            {
+                // Layout must never prevent a dialog from opening.
+            }
+        }
+
+        internal static void FitToWorkingArea(Form form, Rectangle working)
+        {
+            if (form == null || form.IsDisposed) return;
+            try
+            {
+                int maxOuterWidth = Math.Max(1, working.Width - 20);
+                int maxOuterHeight = Math.Max(1, working.Height - 20);
 
                 // MinimumSize is part of the window frame, not just the client
                 // area. Cap it first so a later ClientSize assignment is not
@@ -33,8 +45,8 @@ namespace PiWebTray
 
                 int chromeWidth = Math.Max(0, form.Width - form.ClientSize.Width);
                 int chromeHeight = Math.Max(0, form.Height - form.ClientSize.Height);
-                int maxClientWidth = Math.Max(200, working.Width - chromeWidth - 20);
-                int maxClientHeight = Math.Max(160, working.Height - chromeHeight - 20);
+                int maxClientWidth = Math.Max(1, working.Width - chromeWidth - 20);
+                int maxClientHeight = Math.Max(1, working.Height - chromeHeight - 20);
                 int width = Math.Min(form.ClientSize.Width, maxClientWidth);
                 int height = Math.Min(form.ClientSize.Height, maxClientHeight);
                 if (width != form.ClientSize.Width || height != form.ClientSize.Height)
@@ -44,6 +56,14 @@ namespace PiWebTray
             {
                 // Layout must never prevent a dialog from opening.
             }
+        }
+
+        internal static int FitClientHeight(int desiredClientHeight, int minimumOuterHeight,
+            int chromeHeight, int workingAreaHeight)
+        {
+            int maxClient = Math.Max(1, workingAreaHeight - chromeHeight - 20);
+            int minClient = Math.Min(maxClient, Math.Max(1, minimumOuterHeight - chromeHeight));
+            return Math.Max(minClient, Math.Min(Math.Max(1, desiredClientHeight), maxClient));
         }
 
         // Fit a content-driven dialog and lower a constructor minimum that is

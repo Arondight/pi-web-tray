@@ -58,6 +58,7 @@ namespace PiWebTray
         // service or the CLI reports the environment as ready.
         internal bool PiWebVersionMismatch;
         internal string PiWebVersionIssue = "";
+        internal string ConfigurationIssue = "";
 
         internal string ForcedReason = "";
 
@@ -82,12 +83,21 @@ namespace PiWebTray
             get { return PiCliRequired && !PiCliFound; }
         }
 
+        internal bool NeedsDeps
+        {
+            get
+            {
+                return NeedsNode || NeedsPiWeb || PiWebVersionMismatch
+                    || !string.IsNullOrEmpty(ConfigurationIssue);
+            }
+        }
+
         internal bool Ready
         {
             get
             {
                 return !NeedsNode && !NeedsPiWeb && !NeedsPiCli
-                    && !PiWebVersionMismatch;
+                    && !PiWebVersionMismatch && string.IsNullOrEmpty(ConfigurationIssue);
             }
         }
 
@@ -103,6 +113,7 @@ namespace PiWebTray
 
         internal string Summary()
         {
+            if (!string.IsNullOrEmpty(ConfigurationIssue)) return ConfigurationIssue;
             StringBuilder sb = new StringBuilder();
             sb.AppendLine(Row(L.T("probe.node"), NodeFound ? NodePath + "  (" + NodeVersion + ")" : L.T("probe.notInstalled")));
             sb.AppendLine(new string(' ', RowWidth + 2) + L.T("probe.requirement", NodeMinimum, NodeVersionOk ? L.T("bool.on") : L.T("bool.off")));
@@ -185,8 +196,10 @@ namespace PiWebTray
         internal static void ApplyInstallTag(ProbeResult result, Config config)
         {
             if (result == null || config == null) return;
+            result.ConfigurationIssue = Installer.ConfigurationIssue(config);
             result.PiWebVersionMismatch = false;
             result.PiWebVersionIssue = "";
+            if (result.ConfigurationIssue.Length > 0) return;
             if (Installer.NeedsPiWebVersionInstall(result, config))
             {
                 result.PiWebVersionMismatch = true;

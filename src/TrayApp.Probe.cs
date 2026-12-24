@@ -433,6 +433,32 @@ namespace PiWebTray
                     pendingSuppressAutoInstall);
         }
 
+        private bool BlockForConfigurationIssue(ProbeResult result)
+        {
+            string issue = result != null && !string.IsNullOrEmpty(result.ConfigurationIssue)
+                ? result.ConfigurationIssue : Installer.ConfigurationIssue(_config);
+            if (string.IsNullOrEmpty(issue)) return false;
+
+            lock (_checkLock)
+            {
+                _installAfterCheck = false;
+                _installAfterCheckForce = false;
+                _installAfterCheckStart = false;
+                _installAfterCheckOpen = false;
+            }
+            _openWhenReady = false;
+            _pendingRestart = false;
+            _installUserRequested = false;
+            // Invalid configuration blocks new work but must not stop or downgrade a
+            // service that is already running with the previously loaded version.
+            if (_phase != Phase.Running && _phase != Phase.RunningUnverified)
+                _phase = Phase.NeedsDeps;
+            UpdateUi();
+            NotifyWarningOnce("config-invalid", L.T("notify.configInvalidTitle"), issue,
+                delegate { ShowSettings(); });
+            return true;
+        }
+
         private void ApplyCheckResult(ProbeResult result, bool thenStart, bool openBrowser,
             bool suppressAutoInstall)
         {
@@ -520,6 +546,7 @@ namespace PiWebTray
             _nodePresenceKnown = true;
             _nodePresent = result.NodeFound;
             if (!result.NeedsNode) _nodePresenceNotified = false;
+            if (BlockForConfigurationIssue(result)) return;
 
             // A background probe must not downgrade a service that is still
             // listening. Pi is install-time only, and Node.js removal while a

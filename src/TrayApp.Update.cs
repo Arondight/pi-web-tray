@@ -630,6 +630,10 @@ namespace PiWebTray
             bool elevated = _elevated;
             bool stoppedByUser = _serviceStoppedByUser;
             bool startedRunning = _updateStartedWithServiceRunning;
+            bool trackedAlive;
+            int trackedPid;
+            CaptureTrackedServer(out trackedAlive, out trackedPid);
+            bool restartAfterUpdate = _restartAfterUpdate;
             Thread worker = new Thread(delegate ()
             {
                 // The apply mode depends on the port owner, and probing it (netstat child
@@ -641,10 +645,11 @@ namespace PiWebTray
                 {
                     ServiceProbe.Invalidate();
                     PortOwnerInfo owner = ServiceProbe.Inspect(_port, ExpectedPiWebScript());
-                    bool listenerIsOurs = IsOurPiWeb(owner) || TrayOwnsPort(owner);
+                    bool listenerIsOurs = IsOurPiWeb(owner)
+                        || TrackedServiceOwnsListener(owner, trackedAlive, trackedPid);
                     bool serviceSilent = (!stoppedByUser && listenerIsOurs)
                         || ShouldRestartServiceAfterUpdate(startedRunning,
-                            stoppedByUser, _restartAfterUpdate);
+                            stoppedByUser, restartAfterUpdate);
                     ApplyStartMode mode = serviceSilent
                         ? ApplyStartMode.ServiceSilent
                         : ApplyStartMode.TrayOnly;

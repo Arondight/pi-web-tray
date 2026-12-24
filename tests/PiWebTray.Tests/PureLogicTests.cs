@@ -3296,6 +3296,41 @@ namespace PiWebTray
                 !Installer.VersionMatchesTag("", "1.2.3"));
             Check("missing installed version is fine for a dist tag",
                 Installer.VersionMatchesTag("", "latest"));
+            Check("a prerelease is an exact version tag",
+                Installer.IsExactVersionTag("1.2.3-beta.2"));
+            Check("a prerelease with build metadata is exact",
+                Installer.IsExactVersionTag("v1.2.3-beta+build.5"));
+            Check("an empty prerelease is not exact",
+                !Installer.IsExactVersionTag("1.2.3-"));
+            Check("an empty build is not exact",
+                !Installer.IsExactVersionTag("1.2.3+"));
+            Check("an empty prerelease identifier is not exact",
+                !Installer.IsExactVersionTag("1.2.3-beta..1"));
+            Check("matching prereleases match exactly",
+                Installer.VersionMatchesTag("1.2.3-beta.2", "1.2.3-beta.2"));
+            Check("a different prerelease is rejected",
+                !Installer.VersionMatchesTag("1.2.3-beta.2", "1.2.3-beta.10"));
+            Check("a prerelease does not satisfy the stable pin",
+                !Installer.VersionMatchesTag("1.2.3-beta.2", "1.2.3"));
+            Check("a stable package does not satisfy a prerelease pin",
+                !Installer.VersionMatchesTag("1.2.3", "1.2.3-beta.2"));
+            Check("build metadata does not change semver equality",
+                Installer.VersionMatchesTag("1.2.3-beta+build.1", "v1.2.3-beta+build.2"));
+            Check("invalid installed text never satisfies an exact tag",
+                !Installer.VersionMatchesTag("garbage", "0.0.0"));
+
+            ProbeResult prereleaseProbe = new ProbeResult();
+            prereleaseProbe.PiWebFound = true;
+            prereleaseProbe.PiWebVersion = "1.2.3-beta.2";
+            Config prereleaseConfig = new Config();
+            prereleaseConfig.InstallTag = "1.2.3-beta.2";
+            Check("a matching prerelease needs no repair",
+                !Installer.NeedsPiWebVersionInstall(prereleaseProbe, prereleaseConfig));
+            prereleaseProbe.PiWebVersion = "1.2.3-beta.10";
+            Check("a different prerelease triggers repair",
+                Installer.NeedsPiWebVersionInstall(prereleaseProbe, prereleaseConfig));
+            CheckEqual("a prerelease pin keeps the independent Pi on latest", "latest",
+                Installer.PiCliTag(prereleaseConfig));
 
             Config exactConfig = new Config();
             exactConfig.InstallTag = "1.2.3";
@@ -3372,10 +3407,10 @@ namespace PiWebTray
             CheckEqual("tag trims", "1.2.3", Installer.SafeTag("  1.2.3  "));
             CheckEqual("tag empty", "latest", Installer.SafeTag(""));
             CheckEqual("tag null", "latest", Installer.SafeTag(null));
-            CheckEqual("tag rejects spaces", "latest", Installer.SafeTag("latest --registry evil"));
-            CheckEqual("tag rejects quotes", "latest", Installer.SafeTag("x\"y"));
-            CheckEqual("tag rejects semicolons", "latest", Installer.SafeTag("latest;calc"));
-            CheckEqual("tag rejects too long", "latest", Installer.SafeTag(new string('a', 65)));
+            CheckEqual("tag rejects spaces", null, Installer.SafeTag("latest --registry evil"));
+            CheckEqual("tag rejects quotes", null, Installer.SafeTag("x\"y"));
+            CheckEqual("tag rejects semicolons", null, Installer.SafeTag("latest;calc"));
+            CheckEqual("tag rejects too long", null, Installer.SafeTag(new string('a', 65)));
             CheckEqual("tag allows caret", "1.2.3^", Installer.SafeTag("1.2.3^"));
         }
 

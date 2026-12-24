@@ -304,11 +304,17 @@ namespace PiWebTray
         // Separated from OnLoad so layout tests do not need an interactive desktop.
         internal void FitForDisplay()
         {
+            FitForDisplay(Screen.FromControl(this).WorkingArea);
+        }
+
+        internal void FitForDisplay(Rectangle workingArea)
+        {
+            FormLayout.FitToWorkingArea(this, workingArea);
             // Both tables have a small, fixed number of rows. Size them to their
             // content so no table displays an empty strip below the last row.
             FitGridHeight(_runtimeGrid);
             FitGridHeight(_softwareGrid);
-            FitInitialHeight();
+            FitInitialHeight(workingArea);
         }
 
         protected override void OnShown(EventArgs e)
@@ -351,16 +357,19 @@ namespace PiWebTray
         // a large empty strip below the tables and buttons.
         private void FitInitialHeight()
         {
+            FitInitialHeight(Screen.FromControl(this).WorkingArea);
+        }
+
+        private void FitInitialHeight(Rectangle workingArea)
+        {
             try
             {
                 if (WindowState != FormWindowState.Normal) return;
                 PerformLayout();
                 int desiredClient = _root.PreferredSize.Height;
                 int chrome = Height - ClientSize.Height;
-                int maxClient = Math.Max(300,
-                    Screen.FromControl(this).WorkingArea.Height - chrome - 20);
-                int minClient = Math.Max(300, MinimumSize.Height - chrome);
-                int height = Math.Max(minClient, Math.Min(desiredClient, maxClient));
+                int height = FormLayout.FitClientHeight(desiredClient, MinimumSize.Height,
+                    chrome, workingArea.Height);
                 if (height != ClientSize.Height)
                 {
                     ClientSize = new Size(ClientSize.Width, height);

@@ -994,21 +994,47 @@ namespace PiWebTray
             }
         }
 
-        private bool TrayOwnsPort(PortOwnerInfo owner)
+        internal static void CaptureTrackedServer(Process server, out bool trackedAlive,
+            out int trackedPid)
         {
-            if (owner == null || _server == null) return false;
+            trackedAlive = false;
+            trackedPid = 0;
+            if (server == null) return;
             try
             {
-                if (_server.HasExited) return false;
+                if (server.HasExited) return;
+                trackedPid = server.Id;
+                trackedAlive = trackedPid > 0;
             }
             catch (Exception)
             {
-                return false;
+                trackedAlive = false;
+                trackedPid = 0;
             }
+        }
 
+        private void CaptureTrackedServer(out bool trackedAlive, out int trackedPid)
+        {
+            CaptureTrackedServer(_server, out trackedAlive, out trackedPid);
+        }
+
+        internal static bool TrackedServiceOwnsListener(PortOwnerInfo owner,
+            bool trackedAlive, int trackedPid)
+        {
+            if (!trackedAlive || trackedPid <= 0 || owner == null || owner.Pid <= 0)
+                return false;
+            return IsDescendantOf(owner.Pid, trackedPid);
+        }
+
+        private bool TrayOwnsPort(PortOwnerInfo owner)
+        {
+            if (owner == null) return false;
+            bool trackedAlive;
+            int trackedPid;
+            CaptureTrackedServer(out trackedAlive, out trackedPid);
+            if (!trackedAlive) return false;
             if (IsOurPiWeb(owner)) return true;
-            if (owner.Pid <= 0) return false;
-            return IsDescendantOf(owner.Pid, _server.Id);
+            return TrackedServiceOwnsListener(owner, trackedAlive, trackedPid);
         }
 
         private static bool IsDescendantOf(int pid, int rootPid)
@@ -1114,6 +1140,7 @@ namespace PiWebTray
             // Keep an open report window in step with this probe; it refreshes on its
             // own background thread, so the poll loop is not blocked here.
             RefreshOpenReport();
+            if (BlockForConfigurationIssue(result)) return;
 
             // A successful self-check or settings refresh must clear stale
             // NotifyWarningOnce keys, otherwise a later missing dependency with the
@@ -1267,6 +1294,7 @@ namespace PiWebTray
         private void StartServer(bool openBrowser)
         {
             if (_exiting) return;
+            if (BlockForConfigurationIssue(_probe)) return;
             _notifyUserStopOnComplete = false;
             if (AutostartBusy() || Autostart.RepairRunning)
             {
@@ -1456,6 +1484,9 @@ namespace PiWebTray
 
         private void ContinueStartServer(PortOwnerInfo owner, bool openBrowser)
         {
+            // A queued owner continuation must not replace the tracked process while
+            // the update worker is deciding from its immutable process snapshot.
+            if (_updateStage == UpdateStage.Applying) return;
             // The phase may have changed while the owner check ran
             if (_phase == Phase.Starting || _phase == Phase.Stopping || _phase == Phase.Installing) return;
             // An install can acquire the lock while the owner probe is in flight.

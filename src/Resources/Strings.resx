@@ -453,6 +453,12 @@ Exit anyway?</value>
   <data name="notify.configIniBody" xml:space="preserve">
     <value>The configuration file could not be read or written safely: {0}. Default settings are in use; check the path and permissions.</value>
   </data>
+  <data name="notify.configInvalidTitle" xml:space="preserve">
+    <value>Invalid configuration</value>
+  </data>
+  <data name="notify.configInvalidBody" xml:space="preserve">
+    <value>Invalid configuration: {0}. Installation and service start are blocked until it is corrected.</value>
+  </data>
   <data name="notify.shortcutExistsTitle" xml:space="preserve">
     <value>Shortcut already exists</value>
   </data>

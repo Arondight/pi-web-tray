@@ -987,6 +987,12 @@ namespace PiWebTray
         private static int RunInstall(Config config, bool dryRun)
         {
             ConsoleHost.TryAttach();
+            string configurationIssue = Installer.ConfigurationIssue(config);
+            if (configurationIssue.Length > 0)
+            {
+                ConsoleHost.WriteError(configurationIssue);
+                return 1;
+            }
 
             // The startup guard already rejects an elevated start from a
             // user-writable installation before config/resources load, including the

@@ -155,19 +155,30 @@ namespace PiWebTray
         }
 
         // Guard against typos or stray arguments in the ini: a tag may only contain these characters
-        // (npm dist-tags and semver ranges)
+        // (npm dist-tags and semver ranges). Invalid input is not a request for latest.
         internal static string SafeTag(string tag)
         {
             if (string.IsNullOrEmpty(tag)) return "latest";
             string trimmed = tag.Trim();
-            if (trimmed.Length == 0 || trimmed.Length > 64) return "latest";
+            if (trimmed.Length == 0 || trimmed.Length > 64) return null;
             foreach (char c in trimmed)
             {
                 bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
                     || c == '.' || c == '-' || c == '_' || c == '+' || c == '^' || c == '~';
-                if (!ok) return "latest";
+                if (!ok) return null;
             }
             return trimmed;
+        }
+
+        internal static string ConfigurationIssue(Config config)
+        {
+            if (config == null) return L.T("notify.configInvalidBody", "Config");
+            string details = config.ValidationSummary();
+            if (details.Length == 0 && SafeTag(config.InstallTag) == null)
+                details = "InstallTag=" + config.InstallTag;
+            if (details.Length == 0 && (config.Port < 0 || config.Port > 65535))
+                details = "Port=" + config.Port;
+            return details.Length == 0 ? "" : L.T("notify.configInvalidBody", details);
         }
 
         // Pi Web and Pi are independent packages with independent versions.
@@ -204,6 +215,9 @@ namespace PiWebTray
         // without it, so InstallPi=0 skips the Pi step entirely.
         internal static List<InstallStep> StepsToInstall(ProbeResult probe, Config config, bool force)
         {
+            string configurationIssue = ConfigurationIssue(config);
+            if (configurationIssue.Length > 0)
+                throw new InvalidOperationException(configurationIssue);
             List<InstallStep> steps = new List<InstallStep>();
             string webTag = SafeTag(config.InstallTag);
             string cliTag = PiCliTag(config);
@@ -458,6 +472,12 @@ namespace PiWebTray
         {
             ResetProgress();
             InstallResult result = new InstallResult();
+            string configurationIssue = ConfigurationIssue(config);
+            if (configurationIssue.Length > 0)
+            {
+                result.Message = configurationIssue;
+                return result;
+            }
             result.LogPath = config.InstallLogFile;
             DateTime started = DateTime.Now;
 
@@ -695,8 +715,30 @@ namespace PiWebTray
                 text = text.Substring(1);
             if (text.Length == 0) return false;
 
-            // npm treats one- or two-component versions ("1" / "1.2") as ranges,
-            // so only a full major.minor.patch triple can be verified exactly.
+            int suffix = text.Length;
+            for (int i = 0; i < text.Length; i++)
+            {
+                if (text[i] == '-' || text[i] == '+') { suffix = i; break; }
+            }
+            if (!IsNumericVersionCore(text.Substring(0, suffix))) return false;
+
+            string remainder = text.Substring(suffix);
+            if (remainder.StartsWith("-", StringComparison.Ordinal))
+            {
+                int build = remainder.IndexOf('+');
+                string preRelease = build >= 0
+                    ? remainder.Substring(1, build - 1)
+                    : remainder.Substring(1);
+                if (!ValidSemVerIdentifiers(preRelease)) return false;
+                remainder = build >= 0 ? remainder.Substring(build) : "";
+            }
+            if (remainder.Length == 0) return true;
+            return remainder.StartsWith("+", StringComparison.Ordinal)
+                && ValidSemVerIdentifiers(remainder.Substring(1));
+        }
+
+        private static bool IsNumericVersionCore(string text)
+        {
             int parts = 0;
             bool digit = false;
             foreach (char c in text)
@@ -714,11 +756,29 @@ namespace PiWebTray
             return digit && parts == 2;
         }
 
+        private static bool ValidSemVerIdentifiers(string text)
+        {
+            if (string.IsNullOrEmpty(text)) return false;
+            string[] identifiers = text.Split('.');
+            foreach (string identifier in identifiers)
+            {
+                if (identifier.Length == 0) return false;
+                foreach (char c in identifier)
+                {
+                    bool valid = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                        || (c >= '0' && c <= '9') || c == '-';
+                    if (!valid) return false;
+                }
+            }
+            return true;
+        }
+
         // Exact InstallTag values are a pin, not just a command-line hint. A
         // matching version is required before the tray treats Pi Web as ready.
         internal static bool NeedsPiWebVersionInstall(ProbeResult probe, Config config)
         {
-            if (probe == null || config == null || !probe.PiWebFound) return false;
+            if (probe == null || config == null || !probe.PiWebFound
+                || ConfigurationIssue(config).Length > 0) return false;
             string tag = SafeTag(config.InstallTag);
             return IsExactVersionTag(tag)
                 && !VersionMatchesTag(probe.PiWebVersion, tag);
@@ -729,10 +789,9 @@ namespace PiWebTray
             if (!IsExactVersionTag(tag)) return true;
             // An exact tag with an unreadable/missing installed version is not proof of
             // success. Only a non-exact dist tag/range can fall back to presence alone.
-            if (string.IsNullOrEmpty(installed)) return false;
-            // An exact stable tag must not accept a pre-release package just because
-            // VersionUtil compares the numeric prefix.
-            if (installed.IndexOf('-') >= 0) return false;
+            if (string.IsNullOrEmpty(installed) || !IsExactVersionTag(installed)) return false;
+            // VersionUtil implements SemVer prerelease ordering and ignores build
+            // metadata, so beta.2 != beta.10 while build variants remain equal.
             return VersionUtil.Compare(installed, tag) == 0;
         }
 
@@ -764,6 +823,12 @@ namespace PiWebTray
         // relying on an earlier, possibly stale, probe.
         internal static int RunInConsole(Config config, bool dryRun, Func<bool> beforeInstall)
         {
+            string configurationIssue = ConfigurationIssue(config);
+            if (configurationIssue.Length > 0)
+            {
+                ConsoleHost.WriteError(configurationIssue);
+                return 1;
+            }
             ResetAbort();
             ProbeResult probe = EnvironmentProbe.Detect(config);
             ConsoleHost.WriteLine(L.T("install.envHeader"));

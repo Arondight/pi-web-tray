@@ -453,6 +453,12 @@
   <data name="notify.configIniBody" xml:space="preserve">
     <value>無法安全讀取或寫入設定檔：{0}。正在使用預設設定；請檢查路徑和權限。</value>
   </data>
+  <data name="notify.configInvalidTitle" xml:space="preserve">
+    <value>設定值無效</value>
+  </data>
+  <data name="notify.configInvalidBody" xml:space="preserve">
+    <value>設定值無效：{0}。修正前將阻止安裝和服務啟動。</value>
+  </data>
   <data name="notify.shortcutExistsTitle" xml:space="preserve">
     <value>捷徑已存在</value>
   </data>

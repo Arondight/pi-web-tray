@@ -74,6 +74,7 @@ namespace PiWebTray
         {
             if (userRequested) _installUserRequested = true;
             if (_exiting) return;
+            if (BlockForConfigurationIssue(_probe)) return;
             // A new request must not interfere with an install worker that already
             // owns the update lock. PollInstall will consume its result.
             if (_phase == Phase.Installing || _installWorkerRunning)

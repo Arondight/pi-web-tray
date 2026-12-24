@@ -453,6 +453,12 @@
   <data name="notify.configIniBody" xml:space="preserve">
     <value>无法安全读取或写入配置文件：{0}。正在使用默认设置；请检查路径和权限。</value>
   </data>
+  <data name="notify.configInvalidTitle" xml:space="preserve">
+    <value>配置值无效</value>
+  </data>
+  <data name="notify.configInvalidBody" xml:space="preserve">
+    <value>配置值无效：{0}。修正前将阻止安装和服务启动。</value>
+  </data>
   <data name="notify.shortcutExistsTitle" xml:space="preserve">
     <value>快捷方式已存在</value>
   </data>

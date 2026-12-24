@@ -269,6 +269,7 @@ namespace PiWebTray
             // Settings. Keep the menu consistent with CanStartServiceFromProbe and
             // with the thenStart path in ApplyCheckResult.
             bool canRun = !versionMismatch
+                && (_probe == null || string.IsNullOrEmpty(_probe.ConfigurationIssue))
                 && CanStartServiceFromProbe(_probe, File.Exists);
             // A stopped tray can still have a probe that reports missing Pi Web or
             // Node.js. The Open action then installs/checks instead of starting, so

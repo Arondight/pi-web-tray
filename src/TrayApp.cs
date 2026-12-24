@@ -633,6 +633,18 @@ namespace PiWebTray
                     L.T("notify.nodePathInvalidTitle"),
                     L.T("notify.nodePathInvalidBody", _config.NodePath));
             }
+            string configurationIssue = Installer.ConfigurationIssue(_config);
+            if (configurationIssue.Length > 0)
+            {
+                try
+                {
+                    Updater.AppendLog(_config.UpdateLogFile,
+                        "invalid configuration: " + _config.ValidationSummary());
+                }
+                catch (Exception) { }
+                NotifyWarningOnce("config-invalid", L.T("notify.configInvalidTitle"), configurationIssue,
+                    delegate { ShowSettings(); });
+            }
             if (_config.IniReadFailed || _config.IniWriteFailed)
             {
                 try

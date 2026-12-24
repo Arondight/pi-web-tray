@@ -13,6 +13,25 @@ using System.Text;
 
 namespace PiWebTray
 {
+    internal sealed class ConfigIssue
+    {
+        internal string Key;
+        internal string Value;
+        internal string Source;
+
+        internal ConfigIssue(string key, string value, string source)
+        {
+            Key = key;
+            Value = value;
+            Source = source;
+        }
+
+        public override string ToString()
+        {
+            return Source + " " + Key + "=" + Value;
+        }
+    }
+
     internal sealed class Config
     {
         // ---- defaults ----
@@ -51,6 +70,18 @@ namespace PiWebTray
         // defaults that may point at the wrong port or directories.
         internal bool IniReadFailed;
         internal bool IniWriteFailed;
+        internal readonly List<ConfigIssue> Issues = new List<ConfigIssue>();
+
+        internal string ValidationSummary()
+        {
+            StringBuilder summary = new StringBuilder();
+            foreach (ConfigIssue issue in Issues)
+            {
+                if (summary.Length > 0) summary.Append("; ");
+                summary.Append(issue.ToString());
+            }
+            return summary.ToString();
+        }
 
         // ---- runtime paths ----
         internal string BaseDir;
@@ -79,7 +110,8 @@ namespace PiWebTray
             // otherwise they would read the main instance's ini (port included) and could stop its service.
             bool isolated = Instance.Suffix.Length > 0;
             bool systemInstall = IsSystemDirectory(config.BaseDir);
-            bool portable = IsTruthy(Environment.GetEnvironmentVariable("PI_WEB_TRAY_PORTABLE"), false);
+            bool portable = ReadBool(config, "PI_WEB_TRAY_PORTABLE",
+                Environment.GetEnvironmentVariable("PI_WEB_TRAY_PORTABLE"), "environment", false);
             string homeOverride = Environment.GetEnvironmentVariable("PI_WEB_TRAY_HOME");
             // HOME is an explicit data-directory override and takes precedence over
             // portable mode; otherwise ini/logs and state/update staging would end up
@@ -166,7 +198,19 @@ namespace PiWebTray
                         {
                             case "port":
                                 int parsed;
-                                if (int.TryParse(value, out parsed) && parsed > 0 && parsed <= 65535) config.Port = parsed;
+                                if (value.Length == 0)
+                                {
+                                    ClearIssue(config, "Port", "ini");
+                                }
+                                else if (int.TryParse(value, out parsed) && parsed > 0 && parsed <= 65535)
+                                {
+                                    config.Port = parsed;
+                                    ClearIssue(config, "Port", "ini");
+                                }
+                                else
+                                {
+                                    SetIssue(config, "Port", rawValue, "ini");
+                                }
                                 break;
                             case "nodepath":
                                 if (value.Length > 0)
@@ -182,22 +226,30 @@ namespace PiWebTray
                                 }
                                 break;
                             case "autoinstall":
-                                config.AutoInstall = IsTruthy(value, true);
+                                config.AutoInstall = ReadBool(config, "AutoInstall", value, "ini", true);
                                 break;
                             case "installpi":
-                                config.InstallPi = IsTruthy(value, false);
+                                config.InstallPi = ReadBool(config, "InstallPi", value, "ini", false);
                                 break;
                             case "autorestart":
-                                config.AutoRestart = IsTruthy(value, false);
+                                config.AutoRestart = ReadBool(config, "AutoRestart", value, "ini", false);
                                 break;
                             case "autocheckupdates":
-                                config.AutoCheckUpdates = IsTruthy(value, false);
+                                config.AutoCheckUpdates = ReadBool(config, "AutoCheckUpdates", value, "ini", false);
                                 break;
                             case "installtag":
-                                if (value.Length > 0)
+                                if (value.Length == 0)
+                                {
+                                    ClearIssue(config, "InstallTag", "ini");
+                                }
+                                else
                                 {
                                     config.InstallTag = value;
                                     config.ConfiguredInstallTag = rawValue;
+                                    if (Installer.SafeTag(value) == null)
+                                        SetIssue(config, "InstallTag", rawValue, "ini");
+                                    else
+                                        ClearIssue(config, "InstallTag", "ini");
                                 }
                                 break;
                             case "npmregistry":
@@ -215,7 +267,7 @@ namespace PiWebTray
                                 }
                                 break;
                             case "networkaccess":
-                                config.NetworkAccess = IsTruthy(value, false);
+                                config.NetworkAccess = ReadBool(config, "NetworkAccess", value, "ini", false);
                                 break;
                             case "language":
                                 if (value.Length > 0)
@@ -225,7 +277,7 @@ namespace PiWebTray
                                 }
                                 break;
                             case "autostartadmin":
-                                config.AutostartAdmin = IsTruthy(value, false);
+                                config.AutostartAdmin = ReadBool(config, "AutostartAdmin", value, "ini", false);
                                 break;
                         }
                     }
@@ -281,12 +333,22 @@ namespace PiWebTray
 
             // The port can be overridden by an env var, so test instances need no ini change.
             // Keep the ini value separately: Settings must not persist this temporary value.
+            string portOverride = Environment.GetEnvironmentVariable("PI_WEB_TRAY_PORT");
             int overridePort;
-            if (int.TryParse(Environment.GetEnvironmentVariable("PI_WEB_TRAY_PORT"), out overridePort)
+            if (string.IsNullOrEmpty(portOverride))
+            {
+                ClearIssue(config, "PI_WEB_TRAY_PORT", "environment");
+            }
+            else if (int.TryParse(portOverride, out overridePort)
                 && overridePort > 0 && overridePort <= 65535)
             {
                 config.Port = overridePort;
                 config.PortFromEnvironment = true;
+                ClearIssue(config, "PI_WEB_TRAY_PORT", "environment");
+            }
+            else
+            {
+                SetIssue(config, "PI_WEB_TRAY_PORT", portOverride, "environment");
             }
 
             return config;
@@ -346,14 +408,64 @@ namespace PiWebTray
 
         private static bool IsTruthy(string value, bool fallback)
         {
-            if (string.IsNullOrEmpty(value)) return fallback;
-            if (value == "1") return true;
-            if (value == "0") return false;
-            if (string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)) return true;
-            if (string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)) return false;
-            if (string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase)) return true;
-            if (string.Equals(value, "no", StringComparison.OrdinalIgnoreCase)) return false;
-            return fallback;
+            bool parsed;
+            return TryParseTruthy(value, out parsed) ? parsed : fallback;
+        }
+
+        private static bool TryParseTruthy(string value, out bool parsed)
+        {
+            parsed = false;
+            if (value == "1" || string.Equals(value, "true", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "yes", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed = true;
+                return true;
+            }
+            if (value == "0" || string.Equals(value, "false", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(value, "no", StringComparison.OrdinalIgnoreCase))
+            {
+                parsed = false;
+                return true;
+            }
+            return false;
+        }
+
+        private static bool ReadBool(Config config, string key, string value,
+            string source, bool fallback)
+        {
+            if (string.IsNullOrEmpty(value))
+            {
+                ClearIssue(config, key, source);
+                return fallback;
+            }
+            bool parsed;
+            if (TryParseTruthy(value, out parsed))
+            {
+                ClearIssue(config, key, source);
+                return parsed;
+            }
+            SetIssue(config, key, value, source);
+            // Invalid booleans fail closed. The recorded issue also blocks install/start.
+            return false;
+        }
+
+        internal static void SetIssue(Config config, string key, string value, string source)
+        {
+            ClearIssue(config, key, source);
+            config.Issues.Add(new ConfigIssue(key, value ?? "", source));
+        }
+
+        internal static void ClearIssue(Config config, string key, string source)
+        {
+            for (int i = config.Issues.Count - 1; i >= 0; i--)
+            {
+                ConfigIssue issue = config.Issues[i];
+                if (string.Equals(issue.Key, key, StringComparison.OrdinalIgnoreCase)
+                    && string.Equals(issue.Source, source, StringComparison.OrdinalIgnoreCase))
+                {
+                    config.Issues.RemoveAt(i);
+                }
+            }
         }
 
         // Parse one "key = value" line. Inline comments start with ';' or '#' only when they

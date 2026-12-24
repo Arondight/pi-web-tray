@@ -740,6 +740,63 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void FitClientHeightCapsMinimumAndContentToShortWorkArea()
+        {
+            int chrome = 39;
+            int available = 300 - chrome - 20;
+            Assert.AreEqual(available, FormLayout.FitClientHeight(1000, 600, chrome, 300));
+            Assert.AreEqual(available, FormLayout.FitClientHeight(100, 600, chrome, 300));
+            Assert.AreEqual(400, FormLayout.FitClientHeight(400, 300, chrome, 1000));
+        }
+
+        [TestMethod]
+        public void CheckAndSettingsRemainUsableInShortWorkArea()
+        {
+            Rectangle shortArea = new Rectangle(0, 0, 800, 300);
+            Config checkConfig = NewReportConfig();
+            using (CheckForm form = new CheckForm(checkConfig, new ProbeResult(), false))
+            {
+                form.CreateControl();
+                form.FitForDisplay(shortArea);
+                Assert.IsTrue(form.Height <= shortArea.Height,
+                    "The check form must not exceed the injected work area.");
+                Assert.IsTrue(form.MinimumSize.Height <= form.Height);
+
+                Button firstButton = FindControls<Button>(form)[0];
+                FlowLayoutPanel buttonRow = firstButton.Parent as FlowLayoutPanel;
+                TableLayoutPanel root = (TableLayoutPanel)typeof(CheckForm).GetField("_root",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                Assert.IsTrue(root.AutoScroll);
+                Assert.IsNotNull(buttonRow);
+                Assert.IsTrue(buttonRow.Bottom <= root.PreferredSize.Height,
+                    "The buttons must remain reachable inside the scrollable extent.");
+            }
+
+            Config settingsConfig = NewReportConfig();
+            settingsConfig.Port = 30141;
+            settingsConfig.ConfiguredPort = 30141;
+            settingsConfig.Language = L.Auto;
+            settingsConfig.InstallTag = "latest";
+            using (SettingsForm form = new SettingsForm(settingsConfig))
+            {
+                form.CreateControl();
+                form.ApplyInitialLayout(shortArea);
+                Assert.IsTrue(form.Height <= shortArea.Height,
+                    "The settings form must not exceed the injected work area.");
+                Assert.IsTrue(form.MinimumSize.Height <= form.Height);
+                FlowLayoutPanel buttons = (FlowLayoutPanel)typeof(SettingsForm).GetField("_buttons",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                Assert.IsTrue(buttons.Bottom <= form.ClientSize.Height,
+                    "The bottom button row must remain visible.");
+                foreach (Button button in buttons.Controls)
+                {
+                    Assert.IsTrue(button.Bottom <= form.ClientSize.Height,
+                        "Every settings action must remain visible.");
+                }
+            }
+        }
+
+        [TestMethod]
         public void UpdateFormCanBeConstructed()
         {
             using (UpdateForm form = new UpdateForm(null))
