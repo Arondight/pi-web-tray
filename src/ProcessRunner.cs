@@ -19,6 +19,13 @@ namespace PiWebTray
         internal string Output = "";
         internal bool TimedOut;
         internal bool Started;
+        // True when the child was still alive after the runner's bounded wait and
+        // kill attempts. A caller guarding a shared resource (the stop worker's
+        // package lock) must keep owning it until the child's exit is proven.
+        internal bool ChildAlive;
+        // Creation time of the started child (UTC; MinValue when unreadable). Lets
+        // a caller watch for the child's exit without trusting a reusable PID.
+        internal DateTime StartTime = DateTime.MinValue;
     }
 
     internal static class ProcessRunner
@@ -99,6 +106,7 @@ namespace PiWebTray
                     result.Pid = process.Id;
                     DateTime processStart = DateTime.MinValue;
                     try { processStart = process.StartTime.ToUniversalTime(); } catch (Exception) { }
+                    result.StartTime = processStart;
 
                     if (onStarted != null)
                     {
@@ -139,12 +147,22 @@ namespace PiWebTray
                     while (Volatile.Read(ref eofCount) < 2 && DateTime.Now < flushDeadline)
                         Thread.Sleep(20);
 
+                    // A failed taskkill/handle kill is not proof that the child
+                    // stopped. Report the live state so a caller guarding shared
+                    // resources can keep its lock until the child really exits.
+                    try { result.ChildAlive = !process.HasExited; }
+                    catch (Exception) { result.ChildAlive = true; }
+
                     try { result.ExitCode = process.ExitCode; }
                     catch (Exception) { result.ExitCode = -1; }
                 }
             }
             catch (Exception ex)
             {
+                // A child that started before the failure may still be alive with
+                // no runner left to kill it; fail closed so a caller guarding a
+                // shared resource keeps its lock until the exit is proven.
+                if (result.Started) result.ChildAlive = true;
                 result.Started = false;
                 result.ExitCode = -1;
                 lock (output) output.AppendLine("[failed to start] " + ex.Message);

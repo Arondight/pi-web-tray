@@ -1023,7 +1023,7 @@ namespace PiWebTray
         {
             if (!trackedAlive || trackedPid <= 0 || owner == null || owner.Pid <= 0)
                 return false;
-            return IsDescendantOf(owner.Pid, trackedPid);
+            return IsDescendantOf(owner.Pid, trackedPid, owner.StartTime);
         }
 
         private bool TrayOwnsPort(PortOwnerInfo owner)
@@ -1037,15 +1037,46 @@ namespace PiWebTray
             return TrackedServiceOwnsListener(owner, trackedAlive, trackedPid);
         }
 
-        private static bool IsDescendantOf(int pid, int rootPid)
+        private static bool IsDescendantOf(int pid, int rootPid, DateTime listenerStart)
         {
             if (rootPid <= 0) return false;
             for (int depth = 0; depth < 12 && pid > 4; depth++)
             {
-                if (pid == rootPid) return true;
-                pid = ServiceProbe.ParentPid(pid);
+                // A direct match is the capture-time identity snapshot itself: the
+                // tracked server was proven alive when it was recorded, and the
+                // wrapper may since have exited and been disposed. No live re-read.
+                if (pid == rootPid)
+                {
+                    // Legacy direct snapshots without a creation time keep their original
+                    // verdict. A timestamped direct match must still reject a live reused PID.
+                    if (listenerStart == DateTime.MinValue) return true;
+                    return LiveAncestorNotNewerThanListener(pid, listenerStart);
+                }
+                int parent = ServiceProbe.ParentPid(pid);
+                if (parent <= 4) return false;
+                // Windows reuses PIDs: a recorded parent may now belong to a newer,
+                // unrelated process. Validate every live hop (the tracked root
+                // included) before trusting it. A dead/missing parent keeps the
+                // recorded-ancestry (orphan) behaviour of the snapshot.
+                if (!LiveAncestorNotNewerThanListener(parent, listenerStart)) return false;
+                pid = parent;
             }
             return false;
+        }
+
+        // A live ancestor must not have been created after the listener: a newer
+        // creation time means the recorded parent PID was reused by another process.
+        // A live process whose start time cannot be read fails closed, and so does a
+        // listener whose own creation time is unknown. A dead/missing process has no
+        // live identity that could contradict the recorded ancestry, so an orphaned
+        // listener keeps the snapshot's verdict.
+        internal static bool LiveAncestorNotNewerThanListener(int pid, DateTime listenerStart)
+        {
+            DateTime ancestorStart = Sys.ProcessStartTime(pid);
+            if (ancestorStart == DateTime.MinValue)
+                return !Sys.ProcessAlive(pid);
+            if (listenerStart == DateTime.MinValue) return false;
+            return ancestorStart <= listenerStart;
         }
 
         private void NotifyPortConflict()
@@ -2082,17 +2113,11 @@ namespace PiWebTray
                 _stopWorkerRunning = true;
                 Thread worker = new Thread(delegate ()
                 {
-                    try { StopWithCli(script, node); }
+                    ProcessResult stopResult = null;
+                    try { stopResult = StopWithCli(script, node); }
                     finally
                     {
-                        // Do not clear the flag when a newer worker has already replaced
-                        // this one; that would make exit/poll logic think the new stop
-                        // finished while it is still holding npm's package directory.
-                        if (generation == _stopWorkerGeneration)
-                            _stopWorkerRunning = false;
-                        // Release only the lock this worker owns. A later stop worker
-                        // may already hold a new lock in _stopWorkerLock.
-                        ReleaseStopWorkerLock(stopLock);
+                        FinishStopWorker(generation, stopLock, stopResult);
                     }
                 });
                 worker.IsBackground = true;
@@ -2118,18 +2143,86 @@ namespace PiWebTray
             }
         }
 
-        private void StopWithCli(string script, string node)
+        private ProcessResult StopWithCli(string script, string node)
         {
             string workingDir = _serviceWorkingDir;
             if (string.IsNullOrEmpty(workingDir)) workingDir = Shell.Home();
             try
             {
-                ProcessRunner.Run(node, Shell.Quote(script) + " stop --port " + _port,
+                return ProcessRunner.Run(node, Shell.Quote(script) + " stop --port " + _port,
                     workingDir, 20000, null, null);
             }
             catch (Exception)
             {
+                return null;
             }
+        }
+
+        // Completion policy for the background stop worker. ProcessRunner's bounded
+        // kill attempts can fail (a protected or wedged child); releasing StopName
+        // while that child still holds the package directory would let a waiting CLI
+        // install start npm too early. Keep the flag and the lock until the child's
+        // exit is observed by a background watcher instead. The exit path's wait
+        // stays bounded, so a wedged child can never freeze the UI indefinitely.
+        private void FinishStopWorker(int generation, OperationLock stopLock,
+            ProcessResult stopResult)
+        {
+            if (stopResult != null && stopResult.ChildAlive)
+            {
+                // Without a PID there is no safe watcher. Keep the guard until tray exit
+                // rather than treating an unreadable live child as completed.
+                if (stopResult.Pid > 0)
+                    WatchStopChildExit(generation, stopLock, stopResult.Pid, stopResult.StartTime);
+                return;
+            }
+            CompleteStopWorker(generation, stopLock);
+        }
+
+        private void CompleteStopWorker(int generation, OperationLock stopLock)
+        {
+            // Do not clear the flag when a newer worker has already replaced
+            // this one; that would make exit/poll logic think the new stop
+            // finished while it is still holding npm's package directory.
+            if (generation == _stopWorkerGeneration)
+                _stopWorkerRunning = false;
+            // Release only the lock this worker owns. A later stop worker
+            // may already hold a new lock in _stopWorkerLock.
+            ReleaseStopWorkerLock(stopLock);
+        }
+
+        // The stop child outlived ProcessRunner's bounded kill attempts. Watch for
+        // its real exit on a background thread (never on the UI thread) and complete
+        // the worker only then. If the watcher cannot start, the flag and the lock
+        // stay held: the child is alive, and the bounded exit wait plus the kernel's
+        // abandoned-mutex recovery remain the backstop.
+        private void WatchStopChildExit(int generation, OperationLock stopLock,
+            int pid, DateTime startTime)
+        {
+            Thread watcher = new Thread(delegate ()
+            {
+                while (StopChildAlive(pid, startTime))
+                    Thread.Sleep(200);
+                CompleteStopWorker(generation, stopLock);
+            });
+            watcher.IsBackground = true;
+            watcher.Name = "pi-web-tray stop child exit";
+            try { watcher.Start(); }
+            catch (Exception) { }
+        }
+
+        // Identity-safe liveness for the stop child: the PID alone is not proof,
+        // because Windows can reuse it after the child exits. The child is gone only
+        // when the PID no longer exists or now belongs to a process created at a
+        // different time. A live PID whose start time cannot be read, or a child
+        // whose creation time was never captured, fails closed (still alive).
+        internal static bool StopChildAlive(int pid, DateTime startTime)
+        {
+            if (pid <= 0) return false;
+            if (!Sys.ProcessAlive(pid)) return false;
+            if (startTime == DateTime.MinValue) return true;
+            DateTime actual = Sys.ProcessStartTime(pid);
+            if (actual == DateTime.MinValue) return true;
+            return actual == startTime;
         }
 
         private void ReleaseStopWorkerLock()

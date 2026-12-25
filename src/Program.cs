@@ -1290,8 +1290,10 @@ namespace PiWebTray
 
         private static bool WaitForTrayExit(int timeoutMs)
         {
-            DateTime deadline = DateTime.Now.AddMilliseconds(timeoutMs);
-            while (DateTime.Now < deadline)
+            // Monotonic deadline: a wall-clock step (NTP, manual change) must not
+            // stretch or cut the bounded wait for the old tray's mutex.
+            Stopwatch deadline = Stopwatch.StartNew();
+            while (deadline.ElapsedMilliseconds < timeoutMs)
             {
                 Mutex mutex;
                 bool denied;
@@ -1310,8 +1312,10 @@ namespace PiWebTray
         // finished; if the lock is free already, there was no stop worker to wait for.
         private static bool WaitForStopWorker(int timeoutMs)
         {
-            DateTime deadline = DateTime.Now.AddMilliseconds(timeoutMs);
-            while (DateTime.Now < deadline)
+            // Monotonic deadline like WaitForTrayExit: the wait budget must survive
+            // a wall-clock adjustment in either direction.
+            Stopwatch deadline = Stopwatch.StartNew();
+            while (deadline.ElapsedMilliseconds < timeoutMs)
             {
                 if (OperationLock.IsAvailable(OperationLock.StopName)) return true;
                 // IsAvailable probes from a fresh thread; a coarser interval keeps a

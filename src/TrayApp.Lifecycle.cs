@@ -415,8 +415,10 @@ namespace PiWebTray
 
         private void WaitForStopWorker(int timeoutMs)
         {
-            DateTime deadline = DateTime.Now.AddMilliseconds(timeoutMs);
-            while (_stopWorkerRunning && DateTime.Now < deadline)
+            // Monotonic deadline: a wall-clock step (NTP, manual change) must not
+            // stretch or cut the bounded exit wait. Same budget and pump as before.
+            Stopwatch deadline = Stopwatch.StartNew();
+            while (_stopWorkerRunning && deadline.ElapsedMilliseconds < timeoutMs)
             {
                 Thread.Sleep(100);
                 try { Application.DoEvents(); } catch (Exception) { }
