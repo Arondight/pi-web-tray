@@ -290,7 +290,9 @@ namespace PiWebTray
             string lastSignature = null;
             while (NodeWatchActive(generation))
             {
-                string signature = "";
+                // A failed observation stays unknown (null), never "scanned and found
+                // nothing": only a completed scan may feed the missing-sample debounce.
+                string signature = null;
                 try
                 {
                     signature = EnvironmentProbe.NodePresenceSignature(_config);
@@ -306,12 +308,12 @@ namespace PiWebTray
                 // A present fingerprint can change without disappearing (Node.js upgrade or
                 // a different installation). Re-check it while waiting for Node.js, but a
                 // first missing sample is only a debounce step, not a warning.
-                bool presentNow = signature.Length > 0;
-                bool signatureChanged = lastSignature != null
+                bool presentNow = !string.IsNullOrEmpty(signature);
+                bool signatureChanged = signature != null && lastSignature != null
                     && !string.Equals(signature, lastSignature, StringComparison.Ordinal);
                 if (presenceChanged || (signatureChanged && presentNow))
                     Interlocked.Exchange(ref _nodePresenceChanged, 1);
-                lastSignature = signature;
+                if (signature != null) lastSignature = signature;
 
                 for (int i = 0; i < 10; i++)
                 {

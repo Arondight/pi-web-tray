@@ -16,8 +16,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.Serialization;
+using System.Runtime.Serialization.Json;
 using System.Text;
-using System.Text.RegularExpressions;
 
 namespace PiWebTray
 {
@@ -273,46 +274,52 @@ namespace PiWebTray
         }
 
         // A cheap fingerprint used by the background Node.js watcher. It reads local files
-        // and the registry PATH, but never starts node/npm. Keep it empty when no candidate
-        // exists so the caller can distinguish "nothing installed" from "installed".
+        // and the registry PATH, but never starts node/npm. An empty result means the scan
+        // completed and no candidate exists; null means the scan could not be completed
+        // (for example an IO or permission error on an existing candidate). The caller
+        // must treat null as unknown, never as "nothing installed".
         internal static string NodePresenceSignature(Config config)
         {
-            StringBuilder signature = new StringBuilder();
-            List<string> candidates = NodeCandidates(config);
-            string fromPath = FindOnPath("node.exe");
-            if (fromPath != null) candidates.Add(fromPath);
-
-            foreach (string candidate in candidates)
-            {
-                AppendNodeSignature(signature, candidate);
-            }
-            return signature.ToString();
-        }
-
-        private static void AppendNodeSignature(StringBuilder signature, string path)
-        {
-            if (string.IsNullOrEmpty(path)) return;
             try
             {
-                FileInfo file = new FileInfo(path);
-                if (!file.Exists) return;
+                StringBuilder signature = new StringBuilder();
+                List<string> candidates = NodeCandidates(config);
+                string fromPath = FindOnPath("node.exe");
+                if (fromPath != null) candidates.Add(fromPath);
 
-                signature.Append(path).Append('|')
-                    .Append(file.Length).Append('|')
-                    .Append(file.LastWriteTimeUtc.Ticks).Append('\n');
-
-                // Node installers write node.exe before npm and its files. Include the
-                // directory timestamp so the watcher retries after that second write.
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory))
+                foreach (string candidate in candidates)
                 {
-                    DirectoryInfo info = new DirectoryInfo(directory);
-                    signature.Append("d|").Append(path).Append('|')
-                        .Append(info.Exists ? info.LastWriteTimeUtc.Ticks : 0).Append('\n');
+                    AppendNodeSignature(signature, candidate);
                 }
+                return signature.ToString();
             }
             catch (Exception)
             {
+                return null;
+            }
+        }
+
+        // Read errors propagate on purpose: a candidate that exists but cannot be
+        // fingerprinted makes the whole observation incomplete, and a partial
+        // signature must not pass as a completed scan.
+        private static void AppendNodeSignature(StringBuilder signature, string path)
+        {
+            if (string.IsNullOrEmpty(path)) return;
+            FileInfo file = new FileInfo(path);
+            if (!file.Exists) return;
+
+            signature.Append(path).Append('|')
+                .Append(file.Length).Append('|')
+                .Append(file.LastWriteTimeUtc.Ticks).Append('\n');
+
+            // Node installers write node.exe before npm and its files. Include the
+            // directory timestamp so the watcher retries after that second write.
+            string directory = Path.GetDirectoryName(path);
+            if (!string.IsNullOrEmpty(directory))
+            {
+                DirectoryInfo info = new DirectoryInfo(directory);
+                signature.Append("d|").Append(path).Append('|')
+                    .Append(info.Exists ? info.LastWriteTimeUtc.Ticks : 0).Append('\n');
             }
         }
 
@@ -780,20 +787,116 @@ namespace PiWebTray
             return "";
         }
 
-        // Extract version from package.json without pulling in a JSON library
+        // Extract the root "version" string property from package.json without adding
+        // a JSON dependency. A structure-aware scan of the top-level object: nested
+        // objects/arrays and escaped string contents are skipped, so a "version" key
+        // inside a dependency or inside a quoted description cannot impersonate the
+        // package version. Missing files and malformed JSON yield "".
         internal static string ReadPackageVersion(string packageJsonPath)
         {
             try
             {
                 if (!File.Exists(packageJsonPath)) return "";
-                string text = File.ReadAllText(packageJsonPath);
-                Match match = Regex.Match(text, "\"version\"\\s*:\\s*\"([^\"]+)\"");
-                if (match.Success) return match.Groups[1].Value;
+                return ParseTopLevelVersion(File.ReadAllText(packageJsonPath));
             }
             catch (Exception)
             {
+                return "";
             }
-            return "";
         }
+
+        // Pure text form of ReadPackageVersion, kept separate so deserialization is directly
+        // testable. The root object must be well-formed through its closing brace; a
+        // malformed document yields "" instead of a guess. Only actual string values count:
+        // a non-string root "version" is ignored.
+        internal static string ParseTopLevelVersion(string text)
+        {
+            if (string.IsNullOrEmpty(text) || HasJsonTrailingComma(text)
+                || !HasCompleteJsonRoot(text)) return "";
+            try
+            {
+                using (MemoryStream stream = new MemoryStream(Encoding.UTF8.GetBytes(text)))
+                {
+                    DataContractJsonSerializer serializer =
+                        new DataContractJsonSerializer(typeof(PackageVersionContract));
+                    PackageVersionContract package =
+                        serializer.ReadObject(stream) as PackageVersionContract;
+                    if (package == null) return "";
+                    return (package.Version as string) ?? "";
+                }
+            }
+            catch (Exception)
+            {
+                return "";
+            }
+        }
+
+        [DataContract]
+        private sealed class PackageVersionContract
+        {
+            [DataMember(Name = "version")]
+            public object Version { get; set; }
+        }
+
+        // DataContractJsonSerializer also accepts an unterminated root object. Require a
+        // complete root so a partially written package file cannot supply a guessed version.
+        private static bool HasCompleteJsonRoot(string text)
+        {
+            bool inString = false;
+            bool escaped = false;
+            int depth = 0;
+            char lastNonWhitespace = '\0';
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    inString = true;
+                    continue;
+                }
+                if (c == '{' || c == '[') depth++;
+                else if (c == '}' || c == ']') depth--;
+                if (c != ' ' && c != '\t' && c != '\r' && c != '\n') lastNonWhitespace = c;
+            }
+            return depth == 0 && lastNonWhitespace == '}';
+        }
+
+        // DataContractJsonSerializer accepts a trailing comma. Reject it here so malformed
+        // package files keep the same fail-closed behavior as the rest of this parser.
+        private static bool HasJsonTrailingComma(string text)
+        {
+            bool inString = false;
+            bool escaped = false;
+            for (int i = 0; i < text.Length; i++)
+            {
+                char c = text[i];
+                if (inString)
+                {
+                    if (escaped) escaped = false;
+                    else if (c == '\\') escaped = true;
+                    else if (c == '"') inString = false;
+                    continue;
+                }
+                if (c == '"')
+                {
+                    inString = true;
+                    continue;
+                }
+                if (c != ',') continue;
+                int next = i + 1;
+                while (next < text.Length && (text[next] == ' ' || text[next] == '\t'
+                    || text[next] == '\r' || text[next] == '\n')) next++;
+                if (next < text.Length && (text[next] == '}' || text[next] == ']')) return true;
+            }
+            return false;
+        }
+
     }
 }

@@ -15,8 +15,11 @@ namespace PiWebTray
 
         // Returns true only when the observable state changed (present -> missing or
         // missing -> present). The initial sample establishes the baseline silently.
+        // A null signature is a failed observation, not a completed empty scan: it
+        // stays unknown and must never feed the missing-sample debounce.
         internal bool Update(string signature)
         {
+            if (signature == null) return false;
             bool present = !string.IsNullOrEmpty(signature);
             if (!Known)
             {
