@@ -6,6 +6,7 @@ using System.IO;
 using System.Net;
 using System.Net.Sockets;
 using System.Reflection;
+using System.Runtime.Serialization;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
@@ -267,18 +268,96 @@ namespace PiWebTray
                 List<Button> buttons = FindControls<Button>(form);
                 Button save = buttons.Find(delegate (Button b) { return b.Text == L.T("settings.save"); });
                 Button saveRestart = buttons.Find(delegate (Button b) { return b.Text == L.T("settings.saveRestart"); });
+                NumericUpDown port = (NumericUpDown)typeof(SettingsForm).GetField("_port",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
                 Assert.IsNotNull(save);
                 Assert.IsNotNull(saveRestart);
+                Assert.IsTrue(port.Enabled);
 
                 form.SetBusy(true);
                 Assert.IsFalse(save.Enabled, "Save must be disabled while another operation is running.");
                 Assert.IsFalse(saveRestart.Enabled,
                     "Save-and-restart must be disabled while another operation is running.");
+                Assert.IsFalse(port.Enabled, "Port must be disabled while another operation is running.");
 
                 form.SetBusy(false);
                 Assert.IsTrue(save.Enabled, "Save must recover when the operation finishes.");
                 Assert.IsTrue(saveRestart.Enabled,
                     "Save-and-restart must recover when the operation finishes.");
+                Assert.IsTrue(port.Enabled, "Port must recover when the operation finishes.");
+
+                form.SetPortChangeAllowed(false);
+                Assert.IsFalse(port.Enabled, "Port must follow the live service state.");
+                form.SetPortChangeAllowed(true);
+                Assert.IsTrue(port.Enabled, "Port must enable again when the service stops.");
+            }
+        }
+
+        [TestMethod]
+        public void SettingsPortFieldTracksTrayPhaseChangesInRealTime()
+        {
+            TcpListener probe = new TcpListener(IPAddress.Loopback, 0);
+            probe.Start();
+            int port = ((IPEndPoint)probe.LocalEndpoint).Port;
+            probe.Stop();
+
+            Config config = new Config();
+            config.Port = port;
+            config.ConfiguredPort = port;
+            config.Language = L.Auto;
+            config.InstallTag = "latest";
+
+            using (SettingsForm form = new SettingsForm(config, true))
+            {
+                form.Show();
+                Application.DoEvents();
+                NumericUpDown portBox = (NumericUpDown)typeof(SettingsForm).GetField("_port",
+                    BindingFlags.Instance | BindingFlags.NonPublic).GetValue(form);
+                Assert.IsTrue(portBox.Enabled);
+
+                TrayApp app = (TrayApp)FormatterServices.GetUninitializedObject(typeof(TrayApp));
+                FieldInfo configField = typeof(TrayApp).GetField("_config",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo phaseField = typeof(TrayApp).GetField("_phaseValue",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo portField = typeof(TrayApp).GetField("_port",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                FieldInfo formField = typeof(TrayApp).GetField("_settingsForm",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                MethodInfo update = typeof(TrayApp).GetMethod("UpdateSettingsPortChangeState",
+                    BindingFlags.Instance | BindingFlags.NonPublic);
+                Assert.IsNotNull(update);
+                configField.SetValue(app, config);
+                portField.SetValue(app, port);
+                formField.SetValue(app, form);
+
+                phaseField.SetValue(app, Phase.Running);
+                update.Invoke(app, new object[] { form, false });
+                Assert.IsFalse(portBox.Enabled,
+                    "A running service must disable the Settings port field immediately.");
+
+                phaseField.SetValue(app, Phase.Stopped);
+                update.Invoke(app, new object[] { form, false });
+                DateTime deadline = DateTime.UtcNow.AddSeconds(4);
+                while (!portBox.Enabled && DateTime.UtcNow < deadline)
+                {
+                    Application.DoEvents();
+                    Thread.Sleep(20);
+                }
+                Assert.IsTrue(portBox.Enabled,
+                    "After the service stops and the port probe confirms it is free, the port field must enable without reopening Settings.");
+
+                phaseField.SetValue(app, Phase.Starting);
+                update.Invoke(app, new object[] { form, false });
+                Assert.IsFalse(portBox.Enabled,
+                    "Starting the service again must disable the port field immediately.");
+
+                phaseField.SetValue(app, Phase.PortConflict);
+                update.Invoke(app, new object[] { form, false });
+                Assert.IsTrue(portBox.Enabled,
+                    "PortConflict must allow changing the port immediately.");
+                formField.SetValue(app, null);
+                form.Close();
             }
         }
 

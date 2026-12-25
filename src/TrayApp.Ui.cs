@@ -38,6 +38,19 @@ namespace PiWebTray
         private Action<NetworkOpResult> _networkCompletion;
         private OperationLock _networkUpdateLock;
 
+        // Real-time port availability for an open Settings window. The probe only
+        // runs in phases where an unmanaged pi-web listener could still exist, and
+        // is cancelled by generation when the phase/port changes again.
+        private int _settingsPortProbeGeneration;
+        private bool _settingsPortProbeRunning;
+        private bool _settingsPortProbeHasResult;
+        private Phase _settingsPortProbePhase = Phase.Checking;
+        private int _settingsPortProbePort = -1;
+        private bool _settingsPortProbeTracked;
+        private bool _settingsPortProbeOpen;
+        private bool _settingsPortProbeOwnerIsOurs;
+        private DateTime _settingsPortProbeCompletedAt = DateTime.MinValue;
+
         private bool NetworkOperationBusy()
         {
             lock (_networkLock) return _networkBusy;
@@ -258,7 +271,11 @@ namespace PiWebTray
                 || Autostart.RepairRunning;
             bool busy = serviceBusy || updateBusy || autostartBusy || NetworkOperationBusy();
             SettingsForm settingsForm = _settingsForm;
-            if (settingsForm != null && !settingsForm.IsDisposed) settingsForm.SetBusy(SettingsBusy());
+            if (settingsForm != null && !settingsForm.IsDisposed)
+            {
+                settingsForm.SetBusy(SettingsBusy());
+                UpdateSettingsPortChangeState(settingsForm, false);
+            }
             bool running = _phase == Phase.Running || _phase == Phase.RunningUnverified;
             bool portConflict = _phase == Phase.PortConflict;
             bool versionMismatch = _probe != null
@@ -658,13 +675,13 @@ namespace PiWebTray
             // These are the phases where a service can be alive without a tracked
             // _server handle. Assume the listener is ours until the background
             // owner probe proves otherwise, so the port field starts disabled and
-            // the UI thread never waits for netstat/HTTP.
-            Phase phaseAtSettings = _phase;
-            int portAtSettings = _port;
-            bool needBackgroundPortProbe =
-                NeedsListenerOwnerProbeForPortChange(phaseAtSettings);
-            bool allowPortChange = !needBackgroundPortProbe
-                && CanApplyPortChange(phaseAtSettings, false,
+            // the UI thread never waits for netstat/HTTP. UpdateUi keeps this state
+            // current while the dialog stays open.
+            _settingsPortProbeGeneration++;
+            _settingsPortProbeRunning = false;
+            _settingsPortProbeHasResult = false;
+            bool allowPortChange = !NeedsListenerOwnerProbeForPortChange(_phase)
+                && CanApplyPortChange(_phase, false,
                     TrackedServerAlive(), false);
 
             SettingsForm form = new SettingsForm(_config, allowPortChange, _elevated);
@@ -676,49 +693,13 @@ namespace PiWebTray
             };
             form.SetBusy(SettingsBusy());
             _settingsForm = form;
-            if (needBackgroundPortProbe)
-            {
-                form.Shown += delegate
-                {
-                    Thread worker = new Thread(delegate ()
-                    {
-                        // Conservative until the probe completes: an inconclusive
-                        // or failed probe must leave the port field disabled.
-                        bool portOpenAtProbe = true;
-                        bool ownerIsOurs = true;
-                        try
-                        {
-                            portOpenAtProbe = Net.IsPortOpen(portAtSettings, 200);
-                            ownerIsOurs = portOpenAtProbe
-                                && ProbeListenerLooksOurs(portAtSettings, true);
-                        }
-                        catch (Exception) { }
-                        try
-                        {
-                            form.BeginInvoke(new Action(delegate ()
-                            {
-                                if (form.IsDisposed) return;
-                                if (_phase == phaseAtSettings
-                                    && CanApplyPortChange(_phase, portOpenAtProbe,
-                                        TrackedServerAlive(), ownerIsOurs))
-                                {
-                                    form.SetPortChangeAllowed(true);
-                                }
-                            }));
-                        }
-                        catch (Exception)
-                        {
-                        }
-                    });
-                    worker.IsBackground = true;
-                    try { worker.Start(); }
-                    catch (Exception) { }
-                };
-            }
 
             form.FormClosed += delegate
             {
                 _settingsForm = null;
+                _settingsPortProbeGeneration++;
+                _settingsPortProbeRunning = false;
+                _settingsPortProbeHasResult = false;
                 bool saved = form.Saved;
                 bool restartRequested = form.RestartRequested;
                 form.Dispose();
@@ -733,6 +714,98 @@ namespace PiWebTray
             };
             // Modeless: the tray menu and the other windows stay usable meanwhile.
             ShowModeless(form);
+            UpdateSettingsPortChangeState(form, false);
+        }
+
+        // Keep the Settings port field in sync with the live service state. Phases
+        // that always own the listener disable the field immediately; stable phases
+        // that may have an unmanaged pi-web listener use a short background owner
+        // probe, with generation checks discarding results from an older phase/port.
+        private void UpdateSettingsPortChangeState(SettingsForm form, bool force)
+        {
+            if (form == null || form.IsDisposed || _config == null) return;
+            Phase phase = _phase;
+            int port = _port;
+            bool trackedAlive = TrackedServerAlive();
+            if (!NeedsListenerOwnerProbeForPortChange(phase))
+            {
+                _settingsPortProbeGeneration++;
+                _settingsPortProbeRunning = false;
+                _settingsPortProbeHasResult = false;
+                form.SetPortChangeAllowed(CanApplyPortChange(phase, false, trackedAlive, false));
+                return;
+            }
+
+            bool sameState = _settingsPortProbeHasResult
+                && _settingsPortProbePhase == phase
+                && _settingsPortProbePort == port
+                && _settingsPortProbeTracked == trackedAlive;
+            if (sameState && !force)
+            {
+                bool allowed = CanApplyPortChange(phase, _settingsPortProbeOpen,
+                    trackedAlive, _settingsPortProbeOwnerIsOurs);
+                if (allowed || DateTime.UtcNow - _settingsPortProbeCompletedAt
+                        < TimeSpan.FromSeconds(2))
+                {
+                    form.SetPortChangeAllowed(allowed);
+                    return;
+                }
+            }
+            if (!force && _settingsPortProbeRunning
+                && _settingsPortProbePhase == phase
+                && _settingsPortProbePort == port
+                && _settingsPortProbeTracked == trackedAlive)
+            {
+                return;
+            }
+
+            int generation = ++_settingsPortProbeGeneration;
+            _settingsPortProbeRunning = true;
+            _settingsPortProbeHasResult = false;
+            _settingsPortProbePhase = phase;
+            _settingsPortProbePort = port;
+            _settingsPortProbeTracked = trackedAlive;
+            // Stay conservative while a probe for a newly entered state is in flight.
+            form.SetPortChangeAllowed(false);
+            Thread worker = new Thread(delegate ()
+            {
+                // An inconclusive or failed probe must keep the port field disabled.
+                bool portOpen = true;
+                bool ownerIsOurs = true;
+                try
+                {
+                    portOpen = Net.IsPortOpen(port, 200);
+                    ownerIsOurs = portOpen && ProbeListenerLooksOurs(port, true);
+                }
+                catch (Exception) { }
+                try
+                {
+                    form.BeginInvoke(new Action(delegate ()
+                    {
+                        if (form.IsDisposed || _settingsForm != form
+                            || generation != _settingsPortProbeGeneration)
+                            return;
+                        _settingsPortProbeRunning = false;
+                        _settingsPortProbeHasResult = true;
+                        _settingsPortProbeOpen = portOpen;
+                        _settingsPortProbeOwnerIsOurs = ownerIsOurs;
+                        _settingsPortProbeCompletedAt = DateTime.UtcNow;
+                        if (_phase != phase || _port != port) return;
+                        form.SetPortChangeAllowed(CanApplyPortChange(_phase,
+                            portOpen, TrackedServerAlive(), ownerIsOurs));
+                    }));
+                }
+                catch (Exception)
+                {
+                }
+            });
+            worker.IsBackground = true;
+            try { worker.Start(); }
+            catch (Exception)
+            {
+                _settingsPortProbeRunning = false;
+                form.SetPortChangeAllowed(false);
+            }
         }
 
         // Post-save work of the settings dialog. Runs after the modeless form closed:
