@@ -1073,11 +1073,13 @@ namespace PiWebTray
             if (child == null) return;
             try
             {
-                if (!child.HasExited)
-                {
-                    child.Kill();
-                    try { child.WaitForExit(2000); } catch (Exception) { }
-                }
+                int pid = child.Id;
+                if (pid <= 4) return;
+                DateTime start;
+                try { start = Sys.ProcessStartTime(pid); }
+                catch (Exception) { start = DateTime.MinValue; }
+                if (Sys.ProcessAlive(pid) || start != DateTime.MinValue)
+                    Sys.KillTree(pid, start, child, true);
             }
             catch (Exception)
             {

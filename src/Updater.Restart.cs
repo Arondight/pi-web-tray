@@ -87,6 +87,7 @@ namespace PiWebTray
             {
                 string cmdPath = null;
                 HashSet<int> baselinePids = SnapshotTrayPids(exe);
+                HashSet<int> verificationBaseline = new HashSet<int>(baselinePids);
                 try
                 {
                     if (arguments.Length == 0 && !customEnvironment)
@@ -111,7 +112,7 @@ namespace PiWebTray
                     {
                         int newPid;
                         if (WaitForVerifiedTray(dataDir, parentPid, 10000, exe,
-                                baselinePids, StableTrayMilliseconds, null, out newPid))
+                                verificationBaseline, StableTrayMilliseconds, null, out newPid))
                         {
                             AppendLog(logPath,
                                 "new tray observed after explorer restart: pid=" + newPid);
@@ -120,7 +121,9 @@ namespace PiWebTray
                         // A held instance mutex is not proof that the replacement tray
                         // started: another user or a stale/hung process can own it.
                         // Report failure so the caller rolls back instead of accepting
-                        // an unverified restart.
+                        // an unverified restart. Terminate any new process that matches
+                        // this restart command so it cannot wait on the old tray's mutex.
+                        StopUnverifiedTrayProcesses(exe, baselinePids, arguments);
                         AppendLog(logPath,
                             "explorer restart not observed as a verified tray process");
                     }
@@ -168,12 +171,13 @@ namespace PiWebTray
                     }
                     try
                     {
-                        if (!tray.HasExited)
+                        int trayPid = tray.Id;
+                        if (Sys.ProcessAlive(trayPid))
                         {
                             AppendLog(logPath,
                                 "direct restart did not produce a verified tray process; stopping it");
-                            tray.Kill();
-                            try { tray.WaitForExit(2000); } catch (Exception) { }
+                            DateTime trayStart = Sys.ProcessStartTime(trayPid);
+                            Sys.KillTree(trayPid, trayStart, tray, true);
                         }
                     }
                     catch (Exception)
@@ -280,14 +284,10 @@ namespace PiWebTray
             string lastReason = "timed out waiting for a verified tray process";
             while (DateTime.UtcNow < deadline)
             {
-                bool exited;
-                try { exited = process.HasExited; }
-                catch (Exception ex)
-                {
-                    error = ex.Message;
-                    return false;
-                }
-                if (exited)
+                // Prefer the cross-integrity OpenProcess(SYNCHRONIZE) check used by
+                // IsExpectedTrayProcess. Process.HasExited needs QUERY_INFORMATION,
+                // which a standard-user tray is denied for an elevated replacement.
+                if (!Sys.ProcessAlive(pid))
                 {
                     try { error = "exit " + process.ExitCode; }
                     catch (Exception) { error = "exited"; }
@@ -316,14 +316,17 @@ namespace PiWebTray
         {
             verifiedPid = 0;
             if (baselinePids == null) baselinePids = new HashSet<int>();
+            int directPid = 0;
+            if (directProcess != null)
+            {
+                try { directPid = directProcess.Id; }
+                catch (Exception) { return false; }
+                if (directPid <= 0) return false;
+            }
             DateTime deadline = DateTime.UtcNow.AddMilliseconds(timeoutMs);
             while (DateTime.UtcNow < deadline)
             {
-                if (directProcess != null)
-                {
-                    try { if (directProcess.HasExited) return false; }
-                    catch (Exception) { return false; }
-                }
+                if (directProcess != null && !Sys.ProcessAlive(directPid)) return false;
 
                 int statePid = ReadNewStateTrayPid(dataDir, oldPid, expectedExe);
                 if (statePid > 0 && !baselinePids.Contains(statePid))
@@ -349,6 +352,33 @@ namespace PiWebTray
                 Thread.Sleep(250);
             }
             return false;
+        }
+
+        // A replacement launched through Explorer/cmd can start late after the
+        // verification window closed. Kill only a new process for the same executable
+        // in this session whose command line carries the exact restart arguments;
+        // baseline PIDs (the old tray and the helper itself) are never touched.
+        private static void StopUnverifiedTrayProcesses(string expectedExe,
+            HashSet<int> baselinePids, string arguments)
+        {
+            if (string.IsNullOrEmpty(expectedExe) || string.IsNullOrEmpty(arguments)
+                || baselinePids == null) return;
+            foreach (int pid in SnapshotTrayPids(expectedExe))
+            {
+                if (pid <= 4 || baselinePids.Contains(pid)) continue;
+                try
+                {
+                    string commandLine = NativeProcess.CommandLine(pid);
+                    if (string.IsNullOrEmpty(commandLine)
+                        || commandLine.IndexOf(arguments, StringComparison.OrdinalIgnoreCase) < 0)
+                        continue;
+                    DateTime start = Sys.ProcessStartTime(pid);
+                    Sys.KillTree(pid, start, null, true);
+                }
+                catch (Exception)
+                {
+                }
+            }
         }
 
         private static int ReadNewStateTrayPid(string dataDir, int oldPid, string expectedExe)
@@ -420,21 +450,31 @@ namespace PiWebTray
                 if (string.IsNullOrEmpty(target)) return false;
 
                 HashSet<int> baselinePids = SnapshotTrayPids(executablePath);
+                HashSet<int> verificationBaseline = new HashSet<int>(baselinePids);
                 string cmdPath = LaunchViaExplorerCommand(target, arguments, logPath);
                 if (cmdPath == null) return false;
 
                 int newPid;
                 if (!WaitForVerifiedTray(null, Sys.CurrentProcessId,
-                        StandardUserProbeMilliseconds, executablePath, baselinePids,
+                        StandardUserProbeMilliseconds, executablePath, verificationBaseline,
                         StandardUserStableMilliseconds, null, out newPid))
                 {
                     AppendLog(logPath,
                         "standard-user restart did not produce a verified tray process");
+                    StopUnverifiedTrayProcesses(executablePath, baselinePids, arguments);
                     try { if (File.Exists(cmdPath)) File.Delete(cmdPath); }
                     catch (Exception) { }
                     return false;
                 }
                 AppendLog(logPath, "standard-user tray verified: pid=" + newPid);
+                // The protected installation directory denies the standard-user
+                // cmd script's own `del`, so remove the helper script here while
+                // the elevated tray still owns the permissions.
+                for (int i = 0; i < 5 && File.Exists(cmdPath); i++)
+                {
+                    try { File.Delete(cmdPath); } catch (Exception) { }
+                    if (File.Exists(cmdPath)) Thread.Sleep(100);
+                }
                 return true;
             }
             catch (Exception)

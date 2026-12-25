@@ -127,16 +127,42 @@ namespace PiWebTray
                 CloseInstallForm();
             }
 
-            // Snapshot whether the old service should be restored by the replacement.
-            // The port owner probe during the stop path below can also prove that a
-            // listener started by an older tray is ours; the UI thread must not do
-            // any additional synchronous probing for this decision.
+            // Decide whether the replacement should restore the service. A listener
+            // started by an older tray can be ours even when this tray has no tracked
+            // wrapper, so probe it before launching the replacement (its arguments are
+            // fixed at launch). The stop path below still re-probes at the moment of
+            // stopping; if a late listener appears after a tray-only replacement was
+            // started, it is left running for the new tray to adopt.
             bool restartService = false;
             if (restart)
             {
                 restartService = _phase == Phase.Running
                     || _phase == Phase.RunningUnverified
                     || TrackedServerAlive();
+                if (!restartService)
+                {
+                    try { restartService = ProbeServiceRunningForRestart(_port); }
+                    catch (Exception) { restartService = true; }
+                }
+            }
+
+            // Start the replacement only after every exit guard succeeded and the
+            // service-restore decision is fixed, but before hiding the tray or stopping
+            // the service. An elevated restart may wait on a UAC prompt: the old tray
+            // and its service must stay usable until the user approves the launch and
+            // the new process passes verification. The replacement waits on this
+            // tray's mutex, so the old tray still owns the service and UI meanwhile.
+            // On failure nothing was stopped or hidden, so no recovery is needed.
+            if (restart)
+            {
+                string restartErrorTitle;
+                string restartErrorBody;
+                if (!StartRestartProcess(restartService,
+                        out restartErrorTitle, out restartErrorBody))
+                {
+                    NotifyError(restartErrorTitle, restartErrorBody);
+                    return false;
+                }
             }
 
             BeginExitUi();
@@ -162,6 +188,7 @@ namespace PiWebTray
                     PortOwnerInfo owner = ServiceProbe.Inspect(_port, ExpectedPiWebScript());
                     bool ownedByTray = TrayOwnsPort(owner);
                     bool ourPiWeb = IsOurPiWeb(owner);
+                    bool leaveLateServiceForTrayOnly = false;
                     if (restart)
                     {
                         // Match ServiceRunningForRestart's conservative rules using
@@ -174,9 +201,21 @@ namespace PiWebTray
                         bool listenerBelongsToService = ownerUncertain || ourPiWeb
                             || ownedByTray
                             || _phase == Phase.Checking || _phase == Phase.Starting;
-                        if (listenerBelongsToService) restartService = true;
+                        if (listenerBelongsToService && !restartService)
+                        {
+                            // The replacement was already started with --tray-only
+                            // before this listener appeared (for example while a UAC
+                            // prompt was open). Stopping it here would leave the new
+                            // tray with nothing to manage; let the new tray adopt it.
+                            leaveLateServiceForTrayOnly = true;
+                        }
                     }
-                    if ((owner.IsUnknown || owner.Owner == PortOwner.None
+                    if (leaveLateServiceForTrayOnly)
+                    {
+                        Updater.AppendLog(_config.UpdateLogFile,
+                            "exit: late pi-web listener left running for tray-only replacement");
+                    }
+                    else if ((owner.IsUnknown || owner.Owner == PortOwner.None
                         || (owner.IsPiWeb && !ourPiWeb)) && !ownedByTray)
                     {
                         // Another program owns the port. Leave it alone and keep the
@@ -274,26 +313,6 @@ namespace PiWebTray
                     L.T("update.error.notConfirmed"));
                 if (restoreUpdateService) RestoreServiceAfterInstall();
                 return false;
-            }
-
-            // Start the replacement only after every exit guard, the service stop and
-            // the update helper confirmation have succeeded. Starting it earlier left
-            // a child waiting for this process's mutex when a later guard cancelled
-            // the exit. A failure to start must leave the old tray running, restore
-            // the service we stopped and only then report the error.
-            if (restart)
-            {
-                string restartErrorTitle;
-                string restartErrorBody;
-                if (!StartRestartProcess(restartService,
-                        out restartErrorTitle, out restartErrorBody))
-                {
-                    CancelExitUi();
-                    if (restartService && !_serviceStoppedByUser)
-                        RestoreServiceAfterInstall();
-                    NotifyError(restartErrorTitle, restartErrorBody);
-                    return false;
-                }
             }
 
             TrayState.Delete();
