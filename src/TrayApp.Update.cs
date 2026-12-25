@@ -487,45 +487,116 @@ namespace PiWebTray
             BeginUpdateApply(release, staging);
         }
 
-        private void ReleaseUpdateHelperGate()
-        {
-            string path = _updateHelperGatePath;
-            bool signaled = _updateHelperGateSignaled;
-            _updateHelperGatePath = null;
-            _updateHelperGateSignaled = false;
-            if (string.IsNullOrEmpty(path) || signaled) return;
-            try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
-        }
+        // Owned read/write handle on the production gate. The gate is created as
+        // a "pending" sentinel before the helper launches and held with
+        // FileShare.Read: the helper can still read it (its gate probe shares
+        // read/write/delete), but no other process can write, replace or delete
+        // it while the tray coordinates the update. Confirmed/cancelled signals
+        // are written through this handle instead of recreating the file, so a
+        // gate planted before the launch fails CreateNew and a replacement after
+        // the launch cannot bypass the exit guards that run before the signal.
+        private FileStream _updateHelperGateStream;
 
-        private bool SignalUpdateHelperGate()
+        internal static FileStream CreatePendingUpdateHelperGate(string path)
         {
-            string path = _updateHelperGatePath;
-            if (string.IsNullOrEmpty(path)) return false;
+            if (string.IsNullOrEmpty(path)) return null;
             try
             {
                 string directory = Path.GetDirectoryName(path);
                 if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-                // Remove a gate planted before the parent confirmation. If an attacker
-                // recreates it between this delete and CreateNew, CreateNew fails and
-                // the helper will reject the confirmation instead of applying the update.
-                if (File.Exists(path)) File.Delete(path);
-                if (PathSafety.ContainsReparsePoint(path)) return false;
-                // The file is created only after every ExitApp guard has passed.
-                // It persists even if this process exits before the helper opens it.
-                // CreateNew never follows a pre-created reparse point at the gate name.
-                using (FileStream stream = new FileStream(path, FileMode.CreateNew,
-                    FileAccess.Write, FileShare.None))
+                if (PathSafety.ContainsReparsePoint(path)) return null;
+                // CreateNew refuses any pre-planted gate (including a planted
+                // "confirmed"): the update must abort before the helper launches
+                // rather than let the helper trust a file the tray did not create.
+                FileStream stream = new FileStream(path, FileMode.CreateNew,
+                    FileAccess.ReadWrite, FileShare.Read);
+                try
                 {
-                    byte[] data = new UTF8Encoding(false).GetBytes("confirmed");
-                    stream.Write(data, 0, data.Length);
+                    WriteUpdateHelperGateText(stream, "pending");
                 }
+                catch (Exception)
+                {
+                    // Dispose before deleting: the share mode denies delete while
+                    // the handle is open, even to this process.
+                    try { stream.Dispose(); } catch (Exception) { }
+                    try { File.Delete(path); } catch (Exception) { }
+                    throw;
+                }
+                return stream;
+            }
+            catch (Exception)
+            {
+                // A failed CreateNew leaves the planted file untouched: it is not
+                // ours to delete, and the helper is never launched for this gate.
+                return null;
+            }
+        }
+
+        // Overwrite the gate through the owned handle. The helper polls the file
+        // with read sharing, so the new text becomes visible without dropping the
+        // handle that keeps other writers out.
+        internal static void WriteUpdateHelperGateText(FileStream stream, string text)
+        {
+            byte[] data = new UTF8Encoding(false).GetBytes(text);
+            stream.Seek(0, SeekOrigin.Begin);
+            stream.SetLength(0);
+            stream.Write(data, 0, data.Length);
+            stream.Flush();
+        }
+
+        internal void ReleaseUpdateHelperGate()
+        {
+            ReleaseUpdateHelperGate(false);
+        }
+
+        // A signaled gate stays owned while the tray keeps running: the helper
+        // still has to read the confirmation/cancellation, and dropping the
+        // handle here would let another process replace the signal before the
+        // helper consumes it. force clears the previous handle when a new update
+        // starts, but never deletes a signaled file its helper may still need;
+        // process exit drops the handle while the signaled file persists.
+        internal void ReleaseUpdateHelperGate(bool force)
+        {
+            if (!force && _updateHelperGateSignaled && _updateHelperGateStream != null)
+                return;
+            string path = _updateHelperGatePath;
+            bool signaled = _updateHelperGateSignaled;
+            FileStream stream = _updateHelperGateStream;
+            _updateHelperGatePath = null;
+            _updateHelperGateSignaled = false;
+            _updateHelperGateStream = null;
+            // Dispose before deleting: the share mode denies delete while open.
+            if (stream != null) { try { stream.Dispose(); } catch (Exception) { } }
+            if (string.IsNullOrEmpty(path) || signaled) return;
+            try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
+        }
+
+        internal bool SignalUpdateHelperGate()
+        {
+            FileStream stream = _updateHelperGateStream;
+            if (string.IsNullOrEmpty(_updateHelperGatePath) || stream == null) return false;
+            try
+            {
+                // The file was created as pending before the helper launch and
+                // cannot have been replaced since, so this confirmation is the
+                // same file the helper will read after every exit guard passed.
+                WriteUpdateHelperGateText(stream, "confirmed");
                 _updateHelperGateSignaled = true;
                 return true;
             }
             catch (Exception ex)
             {
-                // Do not leave a pre-created or partial gate for the helper to trust.
-                try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
+                // Do not leave a partial gate for the helper to trust. Drop the
+                // handle first (the share mode denies delete while it is open);
+                // the caller's CancelUpdateHelperGate then writes the cancel
+                // signal through its no-handle fallback.
+                _updateHelperGateStream = null;
+                try { stream.Dispose(); } catch (Exception) { }
+                try
+                {
+                    if (File.Exists(_updateHelperGatePath)) File.Delete(_updateHelperGatePath);
+                }
+                catch (Exception) { }
                 Updater.AppendLog(_config.UpdateLogFile, "could not confirm update gate: " + ex.Message);
                 return false;
             }
@@ -534,23 +605,33 @@ namespace PiWebTray
         // Tell a waiting helper that the update is abandoned while the tray stays up.
         // The gate file is kept for the helper to consume; ReleaseUpdateHelperGate
         // must not delete it.
-        private bool CancelUpdateHelperGate()
+        internal bool CancelUpdateHelperGate()
         {
             string path = _updateHelperGatePath;
             if (string.IsNullOrEmpty(path)) return false;
             try
             {
-                string directory = Path.GetDirectoryName(path);
-                if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-                if (File.Exists(path)) File.Delete(path);
-                if (PathSafety.ContainsReparsePoint(path)) return false;
-                using (FileStream stream = new FileStream(path, FileMode.CreateNew,
-                    FileAccess.Write, FileShare.None))
+                FileStream stream = _updateHelperGateStream;
+                if (stream != null)
                 {
-                    byte[] data = new UTF8Encoding(false).GetBytes("cancelled");
-                    stream.Write(data, 0, data.Length);
+                    WriteUpdateHelperGateText(stream, "cancelled");
                 }
-                // Keep the gate file until the helper has read and deleted it.
+                else
+                {
+                    // Degraded recovery after a failed confirmation write dropped
+                    // the handle. OpenOrCreate overwrites a gate planted in the
+                    // meantime with the fail-safe cancel signal; delete+CreateNew
+                    // here would race the planter between the two calls.
+                    if (PathSafety.ContainsReparsePoint(path)) return false;
+                    string directory = Path.GetDirectoryName(path);
+                    if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                    using (FileStream fallback = new FileStream(path, FileMode.OpenOrCreate,
+                        FileAccess.Write, FileShare.Read))
+                    {
+                        WriteUpdateHelperGateText(fallback, "cancelled");
+                    }
+                }
+                // Keep the gate file until the helper has read it.
                 _updateHelperGateSignaled = true;
                 return true;
             }
@@ -579,7 +660,7 @@ namespace PiWebTray
                 return;
             }
 
-            ReleaseUpdateHelperGate();
+            ReleaseUpdateHelperGate(true);
             string gatePath = "";
             try
             {
@@ -599,7 +680,23 @@ namespace PiWebTray
                         _config.UpdateLogFile));
                 return;
             }
+            // Create the pending sentinel before the helper launches. A
+            // pre-planted gate fails CreateNew and aborts the apply here; the
+            // held handle then keeps any other process from writing or replacing
+            // the gate while the exit guards run.
+            FileStream gateStream = CreatePendingUpdateHelperGate(gatePath);
+            if (gateStream == null)
+            {
+                Updater.AppendLog(_config.UpdateLogFile,
+                    "could not create pending update gate (pre-planted or unsafe): " + gatePath);
+                EndUpdate();
+                ShowUpdateError(L.T("update.error.notConfirmed"),
+                    L.T("update.applyFailedBody", L.T("update.error.unsafePath"),
+                        _config.UpdateLogFile));
+                return;
+            }
             _updateHelperGatePath = gatePath;
+            _updateHelperGateStream = gateStream;
 
             int generation;
             lock (_updateLock)

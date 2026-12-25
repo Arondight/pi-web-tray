@@ -1993,6 +1993,79 @@ namespace PiWebTray
             return legacyExists && !legacyOwned && legacyMatchesCurrentExecutable;
         }
 
+        internal enum TaskCreationVerdict
+        {
+            Wait,
+            Accept,
+            Fail
+        }
+
+        // Decision logic for the post-/create verification loop, separated from
+        // the schtasks probes so it can be exercised deterministically. A newly
+        // created task whose XML cannot be parsed (for example on Windows 7
+        // installations where schtasks' XML output is unavailable) is still
+        // accepted existence-only, but only after several consecutive
+        // present/enabled observations: a single sighting could be a stale or
+        // foreign task that appears for one poll. A task that disappears after
+        // being observed, or whose parsed XML does not describe this
+        // installation's admin autostart after the bounded retry budget, is a failed
+        // creation rather than a slow one.
+        internal sealed class TaskCreationVerifier
+        {
+            internal const int RequiredUnparseableCycles = 3;
+            internal const int MaxPresentCycles = 4;
+
+            private readonly bool _existedBefore;
+            private bool _observedPresent;
+            private int _presentCycles;
+            private int _unparseableCycles;
+
+            internal TaskCreationVerifier(bool existedBefore)
+            {
+                _existedBefore = existedBefore;
+            }
+
+            // fullMatch means the parsed XML describes an enabled, current-user,
+            // executable-matching task with safe admin settings. detailsQueried
+            // false means the probes could not read the definition at all.
+            internal TaskCreationVerdict Advance(bool present, bool detailsQueried,
+                bool enabled, bool xmlParsed, bool fullMatch)
+            {
+                if (!present)
+                {
+                    // A task that vanishes after it was observed is not being
+                    // created; fail instead of waiting for it to come back.
+                    if (_observedPresent) return TaskCreationVerdict.Fail;
+                    _unparseableCycles = 0;
+                    return TaskCreationVerdict.Wait;
+                }
+                _observedPresent = true;
+                _presentCycles++;
+                if (fullMatch) return TaskCreationVerdict.Accept;
+                // A parsed mismatch may be the old definition while an overwrite is
+                // still registering. Preserve the original four-observation grace,
+                // but never accept it through the unparseable fallback.
+                if (detailsQueried && xmlParsed)
+                {
+                    _unparseableCycles = 0;
+                    return _presentCycles >= MaxPresentCycles
+                        ? TaskCreationVerdict.Fail : TaskCreationVerdict.Wait;
+                }
+                if (!_existedBefore && detailsQueried && enabled && !xmlParsed)
+                {
+                    if (++_unparseableCycles >= RequiredUnparseableCycles)
+                        return TaskCreationVerdict.Accept;
+                }
+                else
+                {
+                    // Anything other than a present/enabled unparseable cycle
+                    // breaks the consecutiveness the fallback requires.
+                    _unparseableCycles = 0;
+                }
+                return TaskCreationVerdict.Wait;
+            }
+        }
+
         internal static bool CreateTask(bool elevated, string executablePath,
             out bool legacyRemovalFailed)
         {
@@ -2088,38 +2161,38 @@ namespace PiWebTray
                     + " /xml " + Shell.Quote(xmlPath);
                 if (!Launch(elevated, args)) return false;
 
+                TaskCreationVerifier verifier = new TaskCreationVerifier(existedBefore);
                 int verificationAttempts = 0;
                 for (int i = 0; i < 40; i++)
                 {
                     Thread.Sleep(250);
-                    if (!QueryTask()) continue;
-
-                    bool enabled;
-                    bool matchesExecutable;
-                    bool userMatches;
-                    bool explicitUser;
-                    bool xmlParsed;
-                    bool adminSettingsSafe;
-                    if (QueryTaskDetails(TaskName, out enabled, out matchesExecutable,
-                            out _, out userMatches, out explicitUser, out xmlParsed,
-                            out adminSettingsSafe)
-                        && enabled && matchesExecutable && userMatches && explicitUser
-                        && adminSettingsSafe)
+                    bool present = QueryTask();
+                    bool enabled = false;
+                    bool matchesExecutable = false;
+                    bool userMatches = false;
+                    bool explicitUser = false;
+                    bool xmlParsed = false;
+                    bool adminSettingsSafe = false;
+                    bool detailsQueried = present && QueryTaskDetails(TaskName,
+                        out enabled, out matchesExecutable, out _,
+                        out userMatches, out explicitUser, out xmlParsed,
+                        out adminSettingsSafe);
+                    bool fullMatch = detailsQueried && enabled && matchesExecutable
+                        && userMatches && explicitUser && adminSettingsSafe;
+                    TaskCreationVerdict verdict = verifier.Advance(present,
+                        detailsQueried, enabled, xmlParsed, fullMatch);
+                    if (verdict == TaskCreationVerdict.Accept)
                     {
                         FinishTaskCreation(elevated, legacyExisted, out legacyRemovalFailed);
                         return true;
                     }
-
-                    // If no task existed before, observing one now is enough only when
-                    // XML parsing is unavailable (for example on an unusual Windows
-                    // installation). If XML was parsed but points at another command,
-                    // another user, or has no logon trigger, do not call it success.
-                    if (!existedBefore && !xmlParsed)
+                    if (verdict == TaskCreationVerdict.Fail)
                     {
-                        FinishTaskCreation(elevated, legacyExisted, out legacyRemovalFailed);
-                        return true;
+                        LogTask("task creation verification failed: " + TaskName);
+                        return false;
                     }
-                    if (++verificationAttempts >= 4) return false;
+                    if (present && ++verificationAttempts >= TaskCreationVerifier.MaxPresentCycles)
+                        return false;
                 }
                 LogTask("task creation was not observed: " + TaskName);
                 return false;
