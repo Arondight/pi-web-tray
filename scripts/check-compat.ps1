@@ -26,11 +26,26 @@ $project = [xml]([IO.File]::ReadAllText((Resolve-Path $ProjectPath).Path))
 function Get-ProjectProperty {
     param([string]$Name)
 
+    $definitions = @()
     foreach ($group in @($project.Project.PropertyGroup)) {
-        $value = $group.$Name
-        if ($null -ne $value -and "$value" -ne "") { return "$value" }
+        foreach ($node in @($group.$Name)) {
+            if ($null -ne $node -and "$node" -ne "") {
+                $definitions += [pscustomobject]@{
+                    Value = "$node"
+                    GroupCondition = "$($group.Condition)"
+                    PropertyCondition = "$($node.Condition)"
+                }
+            }
+        }
     }
-    return $null
+    if ($definitions.Count -ne 1) {
+        throw "PiWebTray.csproj must define $Name exactly once (found $($definitions.Count))."
+    }
+    $condition = "$($definitions[0].GroupCondition) $($definitions[0].PropertyCondition)".Trim()
+    if (-not [string]::IsNullOrWhiteSpace($condition)) {
+        throw "PiWebTray.csproj property $Name must be unconditional."
+    }
+    return $definitions[0].Value
 }
 
 $targetFramework = Get-ProjectProperty "TargetFramework"
@@ -44,35 +59,59 @@ Assert-Compatibility ($platformTarget -eq "x64") `
 Assert-Compatibility ($prefer32Bit -eq "false") `
     "PiWebTray.csproj must set Prefer32Bit=false (found '$prefer32Bit')"
 
-$manifest = [IO.File]::ReadAllText((Resolve-Path $ManifestPath).Path)
+$manifest = [xml]([IO.File]::ReadAllText((Resolve-Path $ManifestPath).Path))
+$manifestNs = [Xml.XmlNamespaceManager]::new($manifest.NameTable)
+$manifestNs.AddNamespace("asm", "urn:schemas-microsoft-com:asm.v1")
+$manifestNs.AddNamespace("asmv2", "urn:schemas-microsoft-com:asm.v2")
+$manifestNs.AddNamespace("asmv3", "urn:schemas-microsoft-com:asm.v3")
+$manifestNs.AddNamespace("compatibility", "urn:schemas-microsoft-com:compatibility.v1")
+$manifestNs.AddNamespace("smi2005", "http://schemas.microsoft.com/SMI/2005/WindowsSettings")
 $supportedOs = @{
     "Windows 7"     = "35138b9a-5d96-4fbd-8e2d-a2440225f93a"
     "Windows 8.1"   = "1f676c76-80e1-4239-95bb-83d0f6d0da78"
     "Windows 10/11" = "8e0f7a12-bfb3-4fe8-b9a5-48fd50a15a9a"
 }
 foreach ($entry in $supportedOs.GetEnumerator()) {
-    Assert-Compatibility ($manifest -match [regex]::Escape($entry.Value)) `
+    $id = "{" + $entry.Value + "}"
+    $node = $manifest.SelectSingleNode(
+        "/asm:assembly/compatibility:compatibility/compatibility:application/" +
+        "compatibility:supportedOS[@Id='$id']", $manifestNs)
+    Assert-Compatibility ($null -ne $node) `
         "app.manifest is missing the $($entry.Key) supportedOS entry"
 }
-Assert-Compatibility ($manifest -match 'level="asInvoker"') `
+$executionLevel = $manifest.SelectSingleNode(
+    "/asm:assembly/asmv2:trustInfo/asmv2:security/asmv3:requestedPrivileges/" +
+    "asmv3:requestedExecutionLevel[@level='asInvoker']", $manifestNs)
+Assert-Compatibility ($null -ne $executionLevel) `
     "app.manifest must request asInvoker"
-Assert-Compatibility ($manifest -match 'dpiAware[^>]*>true') `
+$dpiAware = $manifest.SelectSingleNode(
+    "/asm:assembly/asmv3:application/asmv3:windowsSettings/" +
+    "smi2005:dpiAware[normalize-space(.)='true']", $manifestNs)
+Assert-Compatibility ($null -ne $dpiAware) `
     "app.manifest must request system DPI awareness"
-Assert-Compatibility ($manifest -match 'Microsoft\.Windows\.Common-Controls') `
+$commonControls = $manifest.SelectSingleNode(
+    "/asm:assembly/asm:dependency/asm:dependentAssembly/" +
+    "asm:assemblyIdentity[@name='Microsoft.Windows.Common-Controls' and @version='6.0.0.0']",
+    $manifestNs)
+Assert-Compatibility ($null -ne $commonControls) `
     "app.manifest must reference Common Controls 6.0"
 
 $exe = Join-Path $ArtifactDir "pi-web-tray.exe"
-Assert-Compatibility (Test-Path $exe) "Missing $exe. Run .\build.cmd first."
+Assert-Compatibility (Test-Path -LiteralPath $exe -PathType Leaf) `
+    "Missing $exe. Run .\build.cmd first."
 
 $configPath = Join-Path $ArtifactDir "pi-web-tray.exe.config"
-Assert-Compatibility (Test-Path $configPath) "Missing $configPath"
-$config = [IO.File]::ReadAllText((Resolve-Path $configPath).Path)
-Assert-Compatibility ($config -match 'sku="\.NETFramework,Version=v4\.8"') `
+Assert-Compatibility (Test-Path -LiteralPath $configPath -PathType Leaf) "Missing $configPath"
+$config = [xml]([IO.File]::ReadAllText((Resolve-Path $configPath).Path))
+$runtime = $config.SelectSingleNode(
+    "/configuration/startup/supportedRuntime[@sku='.NETFramework,Version=v4.8']")
+Assert-Compatibility ($null -ne $runtime) `
     "pi-web-tray.exe.config does not select .NET Framework 4.8"
 
 foreach ($culture in @("zh-Hans", "zh-Hant")) {
     $resource = Join-Path $ArtifactDir "$culture\pi-web-tray.resources.dll"
-    Assert-Compatibility (Test-Path $resource) "Missing satellite resource: $resource"
+    Assert-Compatibility (Test-Path -LiteralPath $resource -PathType Leaf) `
+        "Missing satellite resource: $resource"
 }
 
 # Inspect the CLR header. An x64 IL-only image has ILONLY set and neither
