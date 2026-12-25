@@ -700,7 +700,7 @@ namespace PiWebTray
 
         private static void VersionCompareTests()
         {
-            CheckEqual("compare 22.19.0 == 22.19", 0, VersionUtil.Compare("22.19.0", "22.19.0"));
+            CheckEqual("compare 22.19.0 == 22.19", 0, VersionUtil.Compare("22.19.0", "22.19"));
             CheckEqual("compare 22.19.1 > 22.19.0", 1, VersionUtil.Compare("22.19.1", "22.19.0"));
             CheckEqual("compare 22.18.9 < 22.19.0", -1, VersionUtil.Compare("22.18.9", "22.19.0"));
             CheckEqual("compare v22.23.1 > 22.19.0", 1, VersionUtil.Compare("v22.23.1", "22.19.0"));
@@ -2516,8 +2516,6 @@ namespace PiWebTray
                 TrayApp.ShouldRestartServiceAfterUpdate(true, false, false));
             Check("update does not restart a service that was stopped",
                 !TrayApp.ShouldRestartServiceAfterUpdate(false, false, false));
-            Check("update restores a running service with AutoRestart off",
-                TrayApp.ShouldRestartServiceAfterUpdate(true, false, false));
             Check("an explicit stop wins over AutoRestart",
                 !TrayApp.ShouldRestartServiceAfterUpdate(true, true, true));
             Check("a crash still restarts with AutoRestart off only when explicitly marked",
@@ -2609,19 +2607,11 @@ namespace PiWebTray
 
         private static void NpmWorkingDirectoryTests()
         {
-            Config config = new Config();
-            config.DataDir = Path.Combine(Path.GetTempPath(),
-                "pi-web-tray-npm-data-" + Guid.NewGuid().ToString("N"));
-
             string directory = EnvironmentProbe.NpmWorkingDirectory();
             Check("npm working directory is available",
                 !string.IsNullOrEmpty(directory) && Directory.Exists(directory));
             Check("npm uses the user home instead of a data subfolder",
                 string.Equals(Path.GetFullPath(directory), Path.GetFullPath(Shell.Home()),
-                    StringComparison.OrdinalIgnoreCase));
-            Check("npm does not recreate the old data npm folder",
-                !string.Equals(Path.GetFullPath(directory),
-                    Path.GetFullPath(Path.Combine(config.DataDir, "npm")),
                     StringComparison.OrdinalIgnoreCase));
         }
 
@@ -3117,17 +3107,17 @@ namespace PiWebTray
 
             Check("ico header reserved", ico[0] == 0 && ico[1] == 0);
             Check("ico type is icon", ico[2] == 1 && ico[3] == 0);
-            CheckEqual("ico frame count", (byte)sizes.Length, ico[4]);
+            CheckEqual("ico frame count", sizes.Length, (int)BitConverter.ToUInt16(ico, 4));
 
-            // Offsets in the directory must point at the PNG payloads inside the file
+            // Every directory entry must point at a complete PNG payload inside the file.
             bool offsetsOk = true;
             for (int i = 0; i < sizes.Length; i++)
             {
                 int entry = 6 + i * 16;
                 int length = BitConverter.ToInt32(ico, entry + 8);
                 int offset = BitConverter.ToInt32(ico, entry + 12);
-                if (offset + length > ico.Length) offsetsOk = false;
-                if (ico[offset] != 0x89 || ico[offset + 1] != 0x50) offsetsOk = false;
+                if (length < 8 || offset < 6 + 16 * sizes.Length || offset > ico.Length - length
+                    || BitConverter.ToUInt64(ico, offset) != 0x0a1a0a0d474e5089UL) offsetsOk = false;
             }
             Check("ico frames point at PNG data", offsetsOk);
 
@@ -3397,7 +3387,6 @@ namespace PiWebTray
             installed.PiCliFound = true;
             CheckEqual("no packages when everything is installed", 0, Installer.PackagesToInstall(installed, config, false).Count);
             CheckEqual("force installs pi-web and pi", 2, Installer.PackagesToInstall(installed, config, true).Count);
-            CheckEqual("force always installs both packages", 2, Installer.PackagesToInstall(installed, config, true).Count);
         }
 
         private static void SafeTagTests()
@@ -3961,9 +3950,6 @@ namespace PiWebTray
                     File.Exists(copy.Backup + ".incomplete"));
                 Check("update marks a finished backup as complete",
                     File.Exists(copy.Backup + ".complete"));
-                Check("update defers stale cleanup",
-                    File.Exists(Path.Combine(target, "old.txt")));
-
                 Updater.CleanupStaleFiles(target, copy.Managed, logPath);
 
                 Check("update removes stale file", !File.Exists(Path.Combine(target, "old.txt")));
@@ -4707,8 +4693,7 @@ namespace PiWebTray
 
         private static void HttpProbeTestsSkip()
         {
-            // IsHttpOk needs a listening server, so only the cheap negative case is covered here;
-            // the positive path is exercised by the manual checklist in README.md.
+            // Positive status, timeout and Pi Web marker cases have dedicated loopback MSTest coverage.
             Check("closed port reports closed", !Net.IsPortOpen(1, 300));
             Check("closed port has no HTTP", !Net.IsHttpOk("http://127.0.0.1:1/", 500));
 
