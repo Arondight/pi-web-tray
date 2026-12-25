@@ -39,8 +39,8 @@ namespace PiWebTray
                 yield return new object[] { name };
         }
 
-        [DataTestMethod]
-        [DynamicData(nameof(PureLogicGroups), DynamicDataSourceType.Method)]
+        [TestMethod]
+        [DynamicData(nameof(PureLogicGroups))]
         public void PureLogicGroup(string name)
         {
             int failed = SelfTest.RunGroup(name);

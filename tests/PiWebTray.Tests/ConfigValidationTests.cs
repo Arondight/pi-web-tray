@@ -107,7 +107,7 @@ namespace PiWebTray
                     StringAssert.Contains(probe.Summary(), "InstallTag");
                     Assert.IsFalse(Installer.NeedsPiWebVersionInstall(probe, config));
 
-                    var error = Assert.ThrowsException<InvalidOperationException>(
+                    var error = Assert.ThrowsExactly<InvalidOperationException>(
                         () => Installer.StepsToInstall(probe, config, false));
                     StringAssert.Contains(error.Message, "InstallTag");
                     Assert.IsFalse(error.Message.IndexOf("@agegr/pi-web@latest", StringComparison.Ordinal) >= 0);
@@ -166,7 +166,7 @@ namespace PiWebTray
             Assert.IsNull(Installer.SafeTag("1.2.3 --force"));
             var config = new Config { InstallTag = "1.2.3 --force", Port = 30141 };
             ProbeResult probe = CompleteProbe();
-            var error = Assert.ThrowsException<InvalidOperationException>(
+            var error = Assert.ThrowsExactly<InvalidOperationException>(
                 () => Installer.StepsToInstall(probe, config, false));
             StringAssert.Contains(error.Message, "InstallTag");
             Assert.IsFalse(error.Message.IndexOf("@agegr/pi-web@latest", StringComparison.Ordinal) >= 0);
