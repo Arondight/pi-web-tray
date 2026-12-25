@@ -135,7 +135,7 @@ Windows 7 SP1 没有官方的 Node.js 22 构建。**下载 Node.js** 会在确�
 | `InstallTag`       | `latest` | Pi Web 的 npm 分发标签或具体版本号；具体版本号会与已安装版本核对并在不匹配时重新安装。 |
 | `NpmRegistry`      | 空       | 自定义 npm 源，如 `https://registry.npmmirror.com`。                                   |
 | `Proxy`            | 空       | 仅用于 Pi Web Tray 更新检查和下载的可选 HTTP 或 SOCKS5 代理；留空使用系统代理。        |
-| `NetworkAccess`    | `0`      | 允许网络上的其他设备访问服务，同时添加 Windows 防火墙端口规则。                        |
+| `NetworkAccess`    | `0`      | 让服务监听所有网络接口。防火墙同步由托盘菜单或端口设置执行，手动修改 INI 不会触发。    |
 | `NodePath`         | 空       | 指定 `node.exe`；留空自动检测。                                                        |
 | `Language`         | `auto`   | `auto`、`en`、`zh` 或 `zh-Hant`。                                                      |
 | `AutostartAdmin`   | `0`      | 自启动使用管理员权限（由菜单维护）。                                                   |

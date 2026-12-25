@@ -125,20 +125,20 @@ Normal use does not require editing the configuration file. The **Settings** win
 
 `pi-web-tray.ini` lives in `%LOCALAPPDATA%\pi-web-tray` by default, so separate Windows users do not share settings. Set `PI_WEB_TRAY_PORTABLE=1` to keep the ini and logs next to the executable (ignored for protected system directories). A commented sample is in [`config/pi-web-tray.ini`](config/pi-web-tray.ini).
 
-| Key                | Default  | Description                                                                                                  |
-| ------------------ | -------- | ------------------------------------------------------------------------------------------------------------ |
-| `Port`             | `30141`  | Service listening port.                                                                                      |
-| `AutoInstall`      | `1`      | Install missing dependencies at startup.                                                                     |
-| `InstallPi`        | `0`      | Opt in to installing/updating Pi alongside Pi Web; set `1` to enable.                                        |
-| `AutoRestart`      | `0`      | Restart the service after an unexpected stop.                                                                |
-| `AutoCheckUpdates` | `0`      | Check for a Pi Web Tray update after startup.                                                                |
-| `InstallTag`       | `latest` | Pi Web npm distribution tag or exact version; an exact version is enforced against the installed version.    |
-| `NpmRegistry`      | empty    | Custom registry, e.g. `https://registry.npmmirror.com`.                                                      |
-| `Proxy`            | empty    | Optional HTTP or SOCKS5 proxy for Pi Web Tray update checks/downloads; empty uses the system proxy.          |
-| `NetworkAccess`    | `0`      | Allow other devices on the network to access the service; also opens the Windows Firewall service-port rule. |
-| `NodePath`         | empty    | Explicit `node.exe`; empty enables auto-detection.                                                           |
-| `Language`         | `auto`   | `auto`, `en`, `zh` or `zh-Hant`.                                                                             |
-| `AutostartAdmin`   | `0`      | Admin rights for start at login (menu-managed).                                                              |
+| Key                | Default  | Description                                                                                                                        |
+| ------------------ | -------- | ---------------------------------------------------------------------------------------------------------------------------------- |
+| `Port`             | `30141`  | Service listening port.                                                                                                            |
+| `AutoInstall`      | `1`      | Install missing dependencies at startup.                                                                                           |
+| `InstallPi`        | `0`      | Opt in to installing/updating Pi alongside Pi Web; set `1` to enable.                                                              |
+| `AutoRestart`      | `0`      | Restart the service after an unexpected stop.                                                                                      |
+| `AutoCheckUpdates` | `0`      | Check for a Pi Web Tray update after startup.                                                                                      |
+| `InstallTag`       | `latest` | Pi Web npm distribution tag or exact version; an exact version is enforced against the installed version.                          |
+| `NpmRegistry`      | empty    | Custom registry, e.g. `https://registry.npmmirror.com`.                                                                            |
+| `Proxy`            | empty    | Optional HTTP or SOCKS5 proxy for Pi Web Tray update checks/downloads; empty uses the system proxy.                                |
+| `NetworkAccess`    | `0`      | Bind the service to all interfaces. Firewall synchronization is performed by the tray menu/port settings, not by manual INI edits. |
+| `NodePath`         | empty    | Explicit `node.exe`; empty enables auto-detection.                                                                                 |
+| `Language`         | `auto`   | `auto`, `en`, `zh` or `zh-Hant`.                                                                                                   |
+| `AutostartAdmin`   | `0`      | Admin rights for start at login (menu-managed).                                                                                    |
 
 Values support `%ENV%` expansion. Quote values containing `;` or `#`; comments need whitespace before the marker. Relative `NodePath` values are resolved against the executable directory.
 
