@@ -437,8 +437,10 @@ namespace PiWebTray
 
         private bool BlockForConfigurationIssue(ProbeResult result)
         {
-            string issue = result != null && !string.IsNullOrEmpty(result.ConfigurationIssue)
-                ? result.ConfigurationIssue : Installer.ConfigurationIssue(_config);
+            // Always validate the current configuration, not a snapshot stored in an
+            // older probe result. A Settings save or a menu toggle can fix an invalid
+            // ini value while the cached probe still carries the old error text.
+            string issue = Installer.ConfigurationIssue(_config);
             if (string.IsNullOrEmpty(issue)) return false;
 
             lock (_checkLock)
@@ -459,6 +461,50 @@ namespace PiWebTray
             NotifyWarningOnce("config-invalid", L.T("notify.configInvalidTitle"), issue,
                 delegate { ShowSettings(); });
             return true;
+        }
+
+        // Recompute the configuration-derived fields of the cached probe after a
+        // Settings save or a menu preference write. When the invalid-configuration
+        // block is lifted (or newly raised), apply the cached probe again so the
+        // phase and menu actions recover without waiting for a full environment probe.
+        private void RefreshConfigurationAfterChange(bool readinessChanged)
+        {
+            if (_config == null) return;
+            string previousIssue = _probe != null && _probe.ConfigurationIssue != null
+                ? _probe.ConfigurationIssue : "";
+            if (_probe != null)
+            {
+                _probe.PiCliRequired = _config.InstallPi;
+                EnvironmentProbe.ApplyInstallTag(_probe, _config);
+            }
+            if (_exiting) return;
+            if (_updateStage == UpdateStage.Applying)
+            {
+                UpdateUi();
+                return;
+            }
+            if (_probe == null)
+            {
+                if (readinessChanged && !IsServiceActionInProgress()
+                    && _phase != Phase.Checking)
+                    BeginEnvironmentCheck(false, false);
+                else
+                    UpdateUi();
+                return;
+            }
+            string currentIssue = _probe.ConfigurationIssue ?? "";
+            if (string.Equals(previousIssue, currentIssue, StringComparison.Ordinal)
+                && !readinessChanged)
+            {
+                UpdateUi();
+                return;
+            }
+            if (IsServiceActionInProgress() || _phase == Phase.Checking)
+            {
+                UpdateUi();
+                return;
+            }
+            ApplyProbeResult(_probe);
         }
 
         private void ApplyCheckResult(ProbeResult result, bool thenStart, bool openBrowser,

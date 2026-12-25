@@ -161,6 +161,48 @@ namespace PiWebTray
         }
 
         [TestMethod]
+        public void SetValueClearsInvalidIniIssueAndUnblocksConfiguration()
+        {
+            string dir = TempDir("config-setvalue-issue");
+            try
+            {
+                using (var env = new EnvironmentScope(dir))
+                {
+                    File.WriteAllText(Path.Combine(dir, "pi-web-tray.ini"),
+                        "NetworkAccess=maybe\nAutostartAdmin=maybe\n");
+                    Config config = Config.Load(true);
+                    Assert.AreEqual(2, config.Issues.Count, config.ValidationSummary());
+                    StringAssert.Contains(Installer.ConfigurationIssue(config), "NetworkAccess");
+                    ProbeResult probe = CompleteProbe();
+                    EnvironmentProbe.ApplyInstallTag(probe, config);
+                    Assert.IsFalse(probe.Ready);
+                    StringAssert.Contains(probe.ConfigurationIssue, "NetworkAccess");
+
+                    Assert.IsTrue(config.SetValue("NetworkAccess", "1"));
+                    config.NetworkAccess = true;
+                    Assert.IsTrue(config.NetworkAccess);
+                    Assert.IsFalse(Installer.ConfigurationIssue(config).Contains("NetworkAccess"));
+                    StringAssert.Contains(Installer.ConfigurationIssue(config), "AutostartAdmin");
+
+                    Assert.IsTrue(config.SetValue("AutostartAdmin", "0"));
+                    Assert.AreEqual(0, config.Issues.Count, config.ValidationSummary());
+                    Assert.AreEqual("", Installer.ConfigurationIssue(config));
+                    probe.PiCliRequired = config.InstallPi;
+                    EnvironmentProbe.ApplyInstallTag(probe, config);
+                    Assert.IsTrue(probe.Ready, probe.Summary());
+                    Assert.AreEqual("", probe.ConfigurationIssue);
+
+                    // Re-loading the saved ini must also see clean values.
+                    Config reloaded = Config.Load(true);
+                    Assert.AreEqual(0, reloaded.Issues.Count, reloaded.ValidationSummary());
+                    Assert.IsTrue(reloaded.NetworkAccess);
+                    Assert.IsFalse(reloaded.AutostartAdmin);
+                }
+            }
+            finally { DeleteTree(dir); }
+        }
+
+        [TestMethod]
         public void ManuallyConstructedInvalidTagCannotResolveToLatest()
         {
             Assert.IsNull(Installer.SafeTag("1.2.3 --force"));

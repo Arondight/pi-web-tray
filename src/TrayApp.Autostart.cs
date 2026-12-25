@@ -85,6 +85,8 @@ namespace PiWebTray
                 _config.AutostartAdmin = false;
                 if (!_config.SetValue("AutostartAdmin", "0"))
                     NotifyError(L.T("settings.title"), L.T("settings.saveFailed"));
+                else
+                    RefreshConfigurationAfterChange(false);
                 UpdateAutostartItems();
             }
             BeginAutostartOp(enable, _config.AutostartAdmin);
@@ -106,6 +108,7 @@ namespace PiWebTray
                 NotifyError(L.T("settings.title"), L.T("settings.saveFailed"));
                 return;
             }
+            RefreshConfigurationAfterChange(false);
             UpdateAutostartItems();
 
             // If autostart is already on, re-apply it in the new mode. If that fails (for
@@ -124,6 +127,8 @@ namespace PiWebTray
                     _config.AutostartAdmin = previous;
                     if (!_config.SetValue("AutostartAdmin", previous ? "1" : "0"))
                         NotifyError(L.T("settings.title"), L.T("settings.saveFailed"));
+                    else
+                        RefreshConfigurationAfterChange(false);
                     UpdateAutostartItems();
                 }
             }
@@ -408,7 +413,8 @@ namespace PiWebTray
             if (error && revertAdmin >= 0)
             {
                 _config.AutostartAdmin = revertAdmin == 1;
-                _config.SetValue("AutostartAdmin", _config.AutostartAdmin ? "1" : "0");
+                if (_config.SetValue("AutostartAdmin", _config.AutostartAdmin ? "1" : "0"))
+                    RefreshConfigurationAfterChange(false);
             }
 
             // The operation result may differ from the task cache captured before

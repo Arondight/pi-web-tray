@@ -71,16 +71,20 @@ namespace PiWebTray
         internal bool IniReadFailed;
         internal bool IniWriteFailed;
         internal readonly List<ConfigIssue> Issues = new List<ConfigIssue>();
+        private readonly object _issueLock = new object();
 
         internal string ValidationSummary()
         {
-            StringBuilder summary = new StringBuilder();
-            foreach (ConfigIssue issue in Issues)
+            lock (_issueLock)
             {
-                if (summary.Length > 0) summary.Append("; ");
-                summary.Append(issue.ToString());
+                StringBuilder summary = new StringBuilder();
+                foreach (ConfigIssue issue in Issues)
+                {
+                    if (summary.Length > 0) summary.Append("; ");
+                    summary.Append(issue.ToString());
+                }
+                return summary.ToString();
             }
-            return summary.ToString();
         }
 
         // ---- runtime paths ----
@@ -451,19 +455,27 @@ namespace PiWebTray
 
         internal static void SetIssue(Config config, string key, string value, string source)
         {
-            ClearIssue(config, key, source);
-            config.Issues.Add(new ConfigIssue(key, value ?? "", source));
+            if (config == null) return;
+            lock (config._issueLock)
+            {
+                ClearIssue(config, key, source);
+                config.Issues.Add(new ConfigIssue(key, value ?? "", source));
+            }
         }
 
         internal static void ClearIssue(Config config, string key, string source)
         {
-            for (int i = config.Issues.Count - 1; i >= 0; i--)
+            if (config == null) return;
+            lock (config._issueLock)
             {
-                ConfigIssue issue = config.Issues[i];
-                if (string.Equals(issue.Key, key, StringComparison.OrdinalIgnoreCase)
-                    && string.Equals(issue.Source, source, StringComparison.OrdinalIgnoreCase))
+                for (int i = config.Issues.Count - 1; i >= 0; i--)
                 {
-                    config.Issues.RemoveAt(i);
+                    ConfigIssue issue = config.Issues[i];
+                    if (string.Equals(issue.Key, key, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(issue.Source, source, StringComparison.OrdinalIgnoreCase))
+                    {
+                        config.Issues.RemoveAt(i);
+                    }
                 }
             }
         }
@@ -641,10 +653,18 @@ namespace PiWebTray
 
         internal bool SetValue(string key, string value)
         {
+            return SetValue(key, value, true);
+        }
+
+        // Background writers can pass clearIssue=false and clear the in-memory
+        // issue on the UI thread after the write has succeeded, avoiding concurrent
+        // mutation of Config.Issues while the tray is reading it.
+        internal bool SetValue(string key, string value, bool clearIssue)
+        {
             return SetValues(new KeyValuePair<string, string>[]
             {
                 new KeyValuePair<string, string>(key, value)
-            });
+            }, clearIssue);
         }
 
         // Quote values that would otherwise be truncated by the inline-comment parser.
@@ -666,8 +686,14 @@ namespace PiWebTray
         // half-updated. Existing comments and ordering are preserved.
         internal bool SetValues(IEnumerable<KeyValuePair<string, string>> values)
         {
+            return SetValues(values, true);
+        }
+
+        internal bool SetValues(IEnumerable<KeyValuePair<string, string>> values, bool clearIssues)
+        {
             try
             {
+                List<string> writtenKeys = new List<string>();
                 // A symlink at the known ini name must not redirect an elevated settings
                 // save (or read a protected file) into an arbitrary target.
                 if (PathSafety.ContainsReparsePoint(IniPath)) return false;
@@ -681,6 +707,7 @@ namespace PiWebTray
 
                 foreach (KeyValuePair<string, string> pair in values)
                 {
+                    writtenKeys.Add(pair.Key);
                     string prefix = pair.Key + "=";
                     bool replaced = false;
                     for (int i = 0; i < lines.Count; i++)
@@ -720,6 +747,11 @@ namespace PiWebTray
                     // old values while the next start reads the new file. Record
                     // the problem instead.
                     if (!ProtectInstallFile(IniPath)) NoteOwnerRepairFailure(IniPath);
+                    if (clearIssues)
+                    {
+                        foreach (string key in writtenKeys)
+                            ClearIssue(this, key, "ini");
+                    }
                     return true;
                 }
                 catch (Exception)

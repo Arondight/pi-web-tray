@@ -269,7 +269,7 @@ namespace PiWebTray
             // Settings. Keep the menu consistent with CanStartServiceFromProbe and
             // with the thenStart path in ApplyCheckResult.
             bool canRun = !versionMismatch
-                && (_probe == null || string.IsNullOrEmpty(_probe.ConfigurationIssue))
+                && string.IsNullOrEmpty(Installer.ConfigurationIssue(_config))
                 && CanStartServiceFromProbe(_probe, File.Exists);
             // A stopped tray can still have a probe that reports missing Pi Web or
             // Node.js. The Open action then installs/checks instead of starting, so
@@ -798,24 +798,13 @@ namespace PiWebTray
                 }
                 // Turning Pi installation on/off or changing an exact
                 // InstallTag changes readiness without changing the installed
-                // packages. Refresh the cached probe even when the port part of
-                // this save was rejected; the other settings were still written.
+                // packages. Also refresh the cached probe when an invalid ini
+                // value was corrected; do this even when the port part of this
+                // save was rejected because the other settings were still written.
                 bool readinessChanged = _config.InstallPi != installPiBefore
                     || !string.Equals(_config.InstallTag, installTagBefore,
                         StringComparison.Ordinal);
-                if (readinessChanged && !IsServiceActionInProgress())
-                {
-                    if (_probe == null)
-                    {
-                        BeginEnvironmentCheck(false, false);
-                    }
-                    else
-                    {
-                        _probe.PiCliRequired = _config.InstallPi;
-                        EnvironmentProbe.ApplyInstallTag(_probe, _config);
-                        ApplyProbeResult(_probe);
-                    }
-                }
+                RefreshConfigurationAfterChange(readinessChanged);
                 if (!portRejected)
                     Notify(L.T("settings.savedTitle"), L.T("settings.savedBody"));
             };
@@ -1256,7 +1245,7 @@ namespace PiWebTray
                     // The installation lock serializes ini writers, so this write is
                     // safe off the UI thread. Do not leave the firewall and the saved
                     // setting disagreeing: undo the rule if the save fails.
-                    if (!_config.SetValue("NetworkAccess", enable ? "1" : "0"))
+                    if (!_config.SetValue("NetworkAccess", enable ? "1" : "0", false))
                     {
                         string undoError;
                         Firewall.Configure(!enable, port, elevated, out undoError);
@@ -1281,8 +1270,14 @@ namespace PiWebTray
                         return;
                     }
                     _config.NetworkAccess = enable;
-                    UpdateUi();
-                    if (result.ServiceRunning) RestartServer(false);
+                    Config.ClearIssue(_config, "NetworkAccess", "ini");
+                    RefreshConfigurationAfterChange(false);
+                    // The worker captured ServiceRunning before the UI could observe a
+                    // crash or user stop. Only restart if the service is still active now.
+                    bool stillRunning = !_serviceStoppedByUser
+                        && (_phase == Phase.Running || _phase == Phase.RunningUnverified
+                            || TrackedServerAlive());
+                    if (result.ServiceRunning && stillRunning) RestartServer(false);
                     Notify(enable ? L.T("network.enabledTitle") : L.T("network.disabledTitle"),
                         enable ? L.T("network.enabledBody") : L.T("network.disabledBody"));
                 });
