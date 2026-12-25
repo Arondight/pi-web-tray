@@ -67,6 +67,16 @@ namespace PiWebTray
             ApplyStartMode mode, bool elevated, bool waitForService, string gateEventName,
             out string error)
         {
+            bool helperMayBeWaiting;
+            return StartHelper(config, staging, zipPath, zipChecksum, mode, elevated,
+                waitForService, gateEventName, null, out helperMayBeWaiting, out error);
+        }
+
+        internal static bool StartHelper(Config config, string staging, string zipPath, string zipChecksum,
+            ApplyStartMode mode, bool elevated, bool waitForService, string gateEventName,
+            Func<bool> cancelWaitingGate, out bool helperMayBeWaiting, out string error)
+        {
+            helperMayBeWaiting = false;
             error = "";
             string logPath = SafeFullPath(config.UpdateLogFile);
             try
@@ -222,6 +232,7 @@ namespace PiWebTray
                         int waitOutcome = WaitForHelperStart(helperProcess, readyEvent, failedEvent,
                             startTimeoutMs);
                         if (waitOutcome == 0) return true;
+                        helperMayBeWaiting = waitOutcome == 3;
                         string reason = waitOutcome == 1
                             ? "helper reported an error before it was ready"
                             : (waitOutcome == 2
@@ -236,7 +247,7 @@ namespace PiWebTray
                         // for a gate; writing one after it is gone would leave a stale
                         // "cancelled" file that the next update could mistake for its own.
                         StopStartedHelper(helperProcess, gateEventName, logPath, reason,
-                            waitOutcome == 3);
+                            waitOutcome == 3, cancelWaitingGate);
                         if (waitOutcome == 1)
                         {
                             error = L.T("update.error.helperFailed");
@@ -354,16 +365,21 @@ namespace PiWebTray
         }
 
         private static void StopStartedHelper(Process helperProcess, string gateEventName,
-            string logPath, string reason, bool cancelGate)
+            string logPath, string reason, bool cancelGate, Func<bool> cancelWaitingGate)
         {
             AppendLog(logPath, reason);
             if (cancelGate)
             {
-                if (!string.IsNullOrEmpty(gateEventName)
-                    && !CancelWaitingHelperGate(gateEventName))
+                bool cancelled = false;
+                if (cancelWaitingGate != null)
                 {
-                    AppendLog(logPath, "could not cancel waiting helper through gate");
+                    try { cancelled = cancelWaitingGate(); }
+                    catch (Exception) { cancelled = false; }
                 }
+                if (!cancelled && !string.IsNullOrEmpty(gateEventName))
+                    cancelled = CancelWaitingHelperGate(gateEventName);
+                if (!cancelled)
+                    AppendLog(logPath, "could not cancel waiting helper through gate");
                 if (helperProcess != null)
                 {
                     try
@@ -615,6 +631,10 @@ namespace PiWebTray
                     if (GateCancelRequested(gateEventName, logPath)) return 1;
                     if (parentPid > 0 && !SignalHelperReady(staging, logPath))
                     {
+                        // The parent may have timed out and written the cancel gate
+                        // after our second check but before it disposed the ready/failed
+                        // events. Observe the gate again before reporting an error dialog.
+                        if (GateCancelRequested(gateEventName, logPath)) return 1;
                         if (SignalHelperFailed(staging))
                         {
                             AppendLog(logPath, "could not signal helper ready event");

@@ -16,6 +16,7 @@ using System.IO;
 using System.Reflection;
 using System.Runtime.Serialization;
 using System.Text;
+using System.Threading;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 
 namespace PiWebTray
@@ -262,6 +263,45 @@ namespace PiWebTray
                 app.ReleaseUpdateHelperGate(true);
                 Assert.IsTrue(File.Exists(gate),
                     "Force release must not remove a cancel signal the helper still needs.");
+                Assert.IsFalse(stream.CanRead);
+            }
+            finally
+            {
+                if (stream != null) stream.Dispose();
+                DeleteTempRoot(root);
+            }
+        }
+
+        [TestMethod]
+        public void CancelFromHelperWorkerThreadUsesOwnedGateStream()
+        {
+            string root = CreateTempRoot("gate-cancel-worker");
+            string gate = Path.Combine(root, "gate");
+            FileStream stream = null;
+            try
+            {
+                stream = TrayApp.CreatePendingUpdateHelperGate(gate);
+                Assert.IsNotNull(stream);
+                TrayApp app = CreateGateOwner(gate, stream, root);
+
+                bool cancelled = false;
+                Exception failure = null;
+                Thread worker = new Thread(delegate ()
+                {
+                    try { cancelled = app.CancelUpdateHelperGate(); }
+                    catch (Exception ex) { failure = ex; }
+                });
+                worker.IsBackground = true;
+                worker.Start();
+                Assert.IsTrue(worker.Join(5000), "The helper worker cancel did not finish.");
+                Assert.IsNull(failure, failure == null ? "" : failure.ToString());
+                Assert.IsTrue(cancelled,
+                    "The helper timeout cancel must write through the owned gate stream.");
+                Assert.IsTrue(Updater.GateCancelled(gate));
+                Assert.IsTrue(stream.CanRead,
+                    "Cancelling from the worker must keep the owned gate handle.");
+
+                app.ReleaseUpdateHelperGate(true);
                 Assert.IsFalse(stream.CanRead);
             }
             finally

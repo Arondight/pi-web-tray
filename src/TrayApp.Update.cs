@@ -495,7 +495,22 @@ namespace PiWebTray
         // are written through this handle instead of recreating the file, so a
         // gate planted before the launch fails CreateNew and a replacement after
         // the launch cannot bypass the exit guards that run before the signal.
+        private object _updateGateLock = new object();
+        private object UpdateGateLock
+        {
+            get
+            {
+                object value = _updateGateLock;
+                if (value == null)
+                {
+                    value = new object();
+                    _updateGateLock = value;
+                }
+                return value;
+            }
+        }
         private FileStream _updateHelperGateStream;
+        private bool _updateHelperMayBeWaiting;
 
         internal static FileStream CreatePendingUpdateHelperGate(string path)
         {
@@ -557,14 +572,20 @@ namespace PiWebTray
         // process exit drops the handle while the signaled file persists.
         internal void ReleaseUpdateHelperGate(bool force)
         {
-            if (!force && _updateHelperGateSignaled && _updateHelperGateStream != null)
-                return;
-            string path = _updateHelperGatePath;
-            bool signaled = _updateHelperGateSignaled;
-            FileStream stream = _updateHelperGateStream;
-            _updateHelperGatePath = null;
-            _updateHelperGateSignaled = false;
-            _updateHelperGateStream = null;
+            string path;
+            bool signaled;
+            FileStream stream;
+            lock (UpdateGateLock)
+            {
+                if (!force && _updateHelperGateSignaled && _updateHelperGateStream != null)
+                    return;
+                path = _updateHelperGatePath;
+                signaled = _updateHelperGateSignaled;
+                stream = _updateHelperGateStream;
+                _updateHelperGatePath = null;
+                _updateHelperGateSignaled = false;
+                _updateHelperGateStream = null;
+            }
             // Dispose before deleting: the share mode denies delete while open.
             if (stream != null) { try { stream.Dispose(); } catch (Exception) { } }
             if (string.IsNullOrEmpty(path) || signaled) return;
@@ -573,32 +594,37 @@ namespace PiWebTray
 
         internal bool SignalUpdateHelperGate()
         {
-            FileStream stream = _updateHelperGateStream;
-            if (string.IsNullOrEmpty(_updateHelperGatePath) || stream == null) return false;
-            try
+            lock (UpdateGateLock)
             {
-                // The file was created as pending before the helper launch and
-                // cannot have been replaced since, so this confirmation is the
-                // same file the helper will read after every exit guard passed.
-                WriteUpdateHelperGateText(stream, "confirmed");
-                _updateHelperGateSignaled = true;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                // Do not leave a partial gate for the helper to trust. Drop the
-                // handle first (the share mode denies delete while it is open);
-                // the caller's CancelUpdateHelperGate then writes the cancel
-                // signal through its no-handle fallback.
-                _updateHelperGateStream = null;
-                try { stream.Dispose(); } catch (Exception) { }
+                FileStream stream = _updateHelperGateStream;
+                if (string.IsNullOrEmpty(_updateHelperGatePath) || stream == null) return false;
                 try
                 {
-                    if (File.Exists(_updateHelperGatePath)) File.Delete(_updateHelperGatePath);
+                    // The file was created as pending before the helper launch and
+                    // cannot have been replaced since, so this confirmation is the
+                    // same file the helper will read after every exit guard passed.
+                    WriteUpdateHelperGateText(stream, "confirmed");
+                    _updateHelperGateSignaled = true;
+                    return true;
                 }
-                catch (Exception) { }
-                Updater.AppendLog(_config.UpdateLogFile, "could not confirm update gate: " + ex.Message);
-                return false;
+                catch (Exception ex)
+                {
+                    // Do not leave a partial gate for the helper to trust. Drop the
+                    // handle first (the share mode denies delete while it is open);
+                    // the caller's CancelUpdateHelperGate then writes the cancel
+                    // signal through its no-handle fallback.
+                    string path = _updateHelperGatePath;
+                    _updateHelperGateStream = null;
+                    try { stream.Dispose(); } catch (Exception) { }
+                    try
+                    {
+                        if (!string.IsNullOrEmpty(path) && File.Exists(path)) File.Delete(path);
+                    }
+                    catch (Exception) { }
+                    Updater.AppendLog(_config.UpdateLogFile,
+                        "could not confirm update gate: " + ex.Message);
+                    return false;
+                }
             }
         }
 
@@ -607,40 +633,43 @@ namespace PiWebTray
         // must not delete it.
         internal bool CancelUpdateHelperGate()
         {
-            string path = _updateHelperGatePath;
-            if (string.IsNullOrEmpty(path)) return false;
-            try
+            lock (UpdateGateLock)
             {
-                FileStream stream = _updateHelperGateStream;
-                if (stream != null)
+                string path = _updateHelperGatePath;
+                if (string.IsNullOrEmpty(path)) return false;
+                try
                 {
-                    WriteUpdateHelperGateText(stream, "cancelled");
-                }
-                else
-                {
-                    // Degraded recovery after a failed confirmation write dropped
-                    // the handle. OpenOrCreate overwrites a gate planted in the
-                    // meantime with the fail-safe cancel signal; delete+CreateNew
-                    // here would race the planter between the two calls.
-                    if (PathSafety.ContainsReparsePoint(path)) return false;
-                    string directory = Path.GetDirectoryName(path);
-                    if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
-                    using (FileStream fallback = new FileStream(path, FileMode.OpenOrCreate,
-                        FileAccess.Write, FileShare.Read))
+                    FileStream stream = _updateHelperGateStream;
+                    if (stream != null)
                     {
-                        WriteUpdateHelperGateText(fallback, "cancelled");
+                        WriteUpdateHelperGateText(stream, "cancelled");
                     }
+                    else
+                    {
+                        // Degraded recovery after a failed confirmation write dropped
+                        // the handle. OpenOrCreate overwrites a gate planted in the
+                        // meantime with the fail-safe cancel signal; delete+CreateNew
+                        // here would race the planter between the two calls.
+                        if (PathSafety.ContainsReparsePoint(path)) return false;
+                        string directory = Path.GetDirectoryName(path);
+                        if (!string.IsNullOrEmpty(directory)) Directory.CreateDirectory(directory);
+                        using (FileStream fallback = new FileStream(path, FileMode.OpenOrCreate,
+                            FileAccess.Write, FileShare.Read))
+                        {
+                            WriteUpdateHelperGateText(fallback, "cancelled");
+                        }
+                    }
+                    // Keep the gate file until the helper has read it.
+                    _updateHelperGateSignaled = true;
+                    return true;
                 }
-                // Keep the gate file until the helper has read it.
-                _updateHelperGateSignaled = true;
-                return true;
-            }
-            catch (Exception ex)
-            {
-                try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
-                Updater.AppendLog(_config.UpdateLogFile,
-                    "could not cancel update helper gate: " + ex.Message);
-                return false;
+                catch (Exception ex)
+                {
+                    try { if (File.Exists(path)) File.Delete(path); } catch (Exception) { }
+                    Updater.AppendLog(_config.UpdateLogFile,
+                        "could not cancel update helper gate: " + ex.Message);
+                    return false;
+                }
             }
         }
 
@@ -695,8 +724,13 @@ namespace PiWebTray
                         _config.UpdateLogFile));
                 return;
             }
-            _updateHelperGatePath = gatePath;
-            _updateHelperGateStream = gateStream;
+            lock (UpdateGateLock)
+            {
+                _updateHelperGatePath = gatePath;
+                _updateHelperGateStream = gateStream;
+                _updateHelperGateSignaled = false;
+                _updateHelperMayBeWaiting = false;
+            }
 
             int generation;
             lock (_updateLock)
@@ -731,6 +765,7 @@ namespace PiWebTray
             int trackedPid;
             CaptureTrackedServer(out trackedAlive, out trackedPid);
             bool restartAfterUpdate = _restartAfterUpdate;
+            TrayApp app = this;
             Thread worker = new Thread(delegate ()
             {
                 // The apply mode depends on the port owner, and probing it (netstat child
@@ -738,6 +773,7 @@ namespace PiWebTray
                 // UI thread free. The stop/kill itself still happens in ExitApp.
                 string error;
                 bool ok = false;
+                bool helperMayWait = false;
                 try
                 {
                     ServiceProbe.Invalidate();
@@ -765,7 +801,9 @@ namespace PiWebTray
                         ? ""
                         : Path.Combine(work, release.ZipName);
                     ok = Updater.StartHelper(_config, staging, zipPath, release.ZipChecksum,
-                        mode, elevated, waitForService, gatePath, out error);
+                        mode, elevated, waitForService, gatePath,
+                        delegate () { return app.CancelUpdateHelperGate(); },
+                        out helperMayWait, out error);
                 }
                 catch (Exception ex)
                 {
@@ -775,6 +813,7 @@ namespace PiWebTray
                 {
                     if (generation != _updateGeneration) return;
                     _updateError = ok ? "" : error;
+                    lock (UpdateGateLock) _updateHelperMayBeWaiting = helperMayWait;
                     _updateDone = true;
                 }
             });
@@ -805,8 +844,16 @@ namespace PiWebTray
                 // longer than the start timeout) and be waiting for this process to exit
                 // while holding the update lock. Leave it an explicit cancel gate before
                 // EndUpdate drops the gate path; ReleaseUpdateHelperGate keeps a written
-                // gate so the helper can observe it and abort immediately.
-                CancelUpdateHelperGate();
+                // gate so the helper can observe it and abort immediately. A helper that
+                // reported failure or already exited does not wait for a gate, so do not
+                // create a stale cancelled file in that case.
+                bool helperMayWait;
+                lock (UpdateGateLock)
+                {
+                    helperMayWait = _updateHelperMayBeWaiting;
+                    _updateHelperMayBeWaiting = false;
+                }
+                if (helperMayWait) CancelUpdateHelperGate();
                 EndUpdate();
                 ShowUpdateError(
                     L.T("update.startFailedTitle"),
