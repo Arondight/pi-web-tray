@@ -105,7 +105,8 @@ function Invoke-Checked {
 }
 
 function Get-RealNodeFixtureCandidate {
-    $command = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue
+    $command = Get-Command node.exe -CommandType Application -ErrorAction SilentlyContinue |
+        Select-Object -First 1
     if ($null -eq $command) { return $null }
 
     $versionText = ""

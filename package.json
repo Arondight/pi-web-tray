@@ -2,6 +2,6 @@
   "name": "pi-web-tray-tools",
   "private": true,
   "devDependencies": {
-    "prettier": "3.9.6"
+    "prettier": "3.10.3"
   }
 }
