@@ -1,5 +1,5 @@
 # Verify a packaged release zip before it is published or smoke-tested.
-# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-release.ps1 -ZipPath artifacts\pi-web-tray-0.5.6-win.zip
+# Usage: powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\verify-release.ps1 -ZipPath artifacts\pi-web-tray-0.6.0-win.zip
 param(
     [Parameter(Mandatory = $true)]
     [string]$ZipPath

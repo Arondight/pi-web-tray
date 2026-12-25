@@ -1,12 +1,5 @@
 # Security Policy
 
-## Supported versions
-
-| Version | Supported           |
-| ------- | ------------------- |
-| 0.5.x   | Yes                 |
-| < 0.5   | No (please upgrade) |
-
 ## Reporting a vulnerability
 
 Please **do not** open a public GitHub issue for security problems.
