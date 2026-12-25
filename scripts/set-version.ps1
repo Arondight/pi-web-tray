@@ -5,8 +5,8 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\set-version.ps1 v0.2.0
 #
 # The script updates the version fields in src/PiWebTray.csproj and the application
-# identity in src/app.manifest. It also updates the bug report version placeholder when
-# it contains a plain version. No git commands are run.
+# identity in src/app.manifest. It also updates the bug report version placeholder and
+# release-verifier example when they contain a plain version. No git commands are run.
 #
 # Version format: major.minor.patch (each part 0-65535). A leading "v" is accepted.
 
@@ -25,6 +25,7 @@ Set-Location $root
 $projectPath = Join-Path $root "src\PiWebTray.csproj"
 $manifestPath = Join-Path $root "src\app.manifest"
 $issuePath = Join-Path $root ".github\ISSUE_TEMPLATE\bug_report.yml"
+$verifyReleasePath = Join-Path $root "scripts\verify-release.ps1"
 $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
 
 function Read-TextFile {
@@ -157,6 +158,23 @@ if (Test-Path -LiteralPath $issuePath) {
     }
 }
 
+$verifyReleaseText = Read-TextFile $verifyReleasePath
+$releaseExamplePattern = '(?m)^# Usage:.*pi-web-tray-[0-9]+\.[0-9]+\.[0-9]+-win\.zip.*$'
+$releaseExampleMatch = [regex]::Match($verifyReleaseText, $releaseExamplePattern)
+if (-not $releaseExampleMatch.Success) {
+    throw "Could not find the release example in $verifyReleasePath."
+}
+if ($releaseExampleMatch.NextMatch().Success) {
+    throw "Found more than one versioned release example in $verifyReleasePath."
+}
+$newReleaseExampleLine = [regex]::Replace(
+    $releaseExampleMatch.Value,
+    'pi-web-tray-[0-9]+\.[0-9]+\.[0-9]+-win\.zip',
+    "pi-web-tray-$version3-win.zip")
+$newVerifyReleaseText = $verifyReleaseText.Substring(0, $releaseExampleMatch.Index) +
+    $newReleaseExampleLine +
+    $verifyReleaseText.Substring($releaseExampleMatch.Index + $releaseExampleMatch.Length)
+
 $projectChanged = Write-TextFileIfChanged $projectPath $projectText $newProjectText
 $manifestChanged = Write-TextFileIfChanged $manifestPath $manifestText $newManifestText
 $issueWritten = $false
@@ -165,6 +183,8 @@ if ($null -ne $issueText) {
     if ($null -ne $newIssueText) { $issueContent = $newIssueText }
     $issueWritten = Write-TextFileIfChanged $issuePath $issueText $issueContent
 }
+$verifyReleaseChanged = Write-TextFileIfChanged `
+    $verifyReleasePath $verifyReleaseText $newVerifyReleaseText
 
 if ($projectChanged) {
     Write-Host "[ok] src\PiWebTray.csproj : $currentVersion -> $version3 (assembly/file $version4)"
@@ -188,6 +208,12 @@ if ($issueChanged) {
     Write-Host "[i] .github\ISSUE_TEMPLATE\bug_report.yml placeholder was not changed"
 } else {
     Write-Host "[i] .github\ISSUE_TEMPLATE\bug_report.yml not found; skipped"
+}
+
+if ($verifyReleaseChanged) {
+    Write-Host "[ok] scripts\verify-release.ps1 : release example $version3"
+} else {
+    Write-Host "[i] scripts\verify-release.ps1 release example already at $version3"
 }
 
 Write-Host ""

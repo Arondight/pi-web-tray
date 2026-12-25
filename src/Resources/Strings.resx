@@ -724,6 +724,9 @@ Use --help to see the supported options.</value>
   <data name="help.makeico" xml:space="preserve">
     <value>Generate the icon (build tool).</value>
   </data>
+  <data name="help.help" xml:space="preserve">
+    <value>Show this help.</value>
+  </data>
   <data name="help.version" xml:space="preserve">
     <value>Print the version.</value>
   </data>

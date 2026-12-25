@@ -724,6 +724,9 @@
   <data name="help.makeico" xml:space="preserve">
     <value>產生圖示（建置工具）。</value>
   </data>
+  <data name="help.help" xml:space="preserve">
+    <value>顯示此說明。</value>
+  </data>
   <data name="help.version" xml:space="preserve">
     <value>顯示版本。</value>
   </data>

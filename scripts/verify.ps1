@@ -449,8 +449,14 @@ $version = Invoke-Checked "version" @("--version")
 if ($version -notmatch "Pi Web Tray") { throw "Unexpected version output: $version" }
 
 $help = Invoke-Checked "help" @("--help")
-if ($help -notmatch "--install") {
-    throw "Help output is missing expected options"
+$helpOptions = @(
+    "--autostart", "--tray-only", "--start-no-open", "--stop", "--quit", "--check",
+    "--install", "--dry-run", "--diag", "--lang-check", "--make-ico", "--help", "--version"
+)
+foreach ($option in $helpOptions) {
+    if ($help -notmatch [regex]::Escape($option)) {
+        throw "Help output is missing expected option: $option"
+    }
 }
 
 # --check: 0 = ready, 1 = Node/npm/pi-web missing (expected on a clean CI runner)

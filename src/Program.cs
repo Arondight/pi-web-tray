@@ -1526,6 +1526,7 @@ namespace PiWebTray
             sb.AppendLine("  " + Line("--diag", L.T("help.diag"), pad));
             sb.AppendLine("  " + Line("--lang-check", L.T("help.langcheck"), pad));
             sb.AppendLine("  " + Line("--make-ico", L.T("help.makeico"), pad));
+            sb.AppendLine("  " + Line("--help", L.T("help.help"), pad));
             sb.AppendLine("  " + Line("--version", L.T("help.version"), pad));
             sb.AppendLine();
             sb.AppendLine(L.T("help.envTitle"));
