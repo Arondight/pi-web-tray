@@ -34,6 +34,7 @@ namespace PiWebTray
         private readonly TableLayoutPanel _root;
         private readonly FlowLayoutPanel _content;
         private readonly FlowLayoutPanel _buttons;
+        private readonly Button _close;
         private readonly List<Font> _linkFonts = new List<Font>();
         private readonly DataGridView _info;
         private int _projectRow = -1;
@@ -100,6 +101,7 @@ namespace PiWebTray
             close.AutoSize = true;
             close.MinimumSize = new Size(88, 0);
             close.Click += delegate { Close(); };
+            _close = close;
 
             buttons.Controls.Add(close);
             _buttons = buttons;
@@ -153,6 +155,12 @@ namespace PiWebTray
             // the About table is informational and should not look editable.
             _info.ClearSelection();
             _info.CurrentCell = null;
+            // The table is a tab stop now, so it would otherwise take the initial
+            // focus while OnShown has just cleared its CurrentCell. Keep initial
+            // focus on Close; when the grid is focused later, its Enter handler
+            // picks the project link cell.
+            if (_info.Focused)
+                _close.Focus();
         }
 
         protected override void Dispose(bool disposing)
@@ -200,7 +208,9 @@ namespace PiWebTray
             info.BorderStyle = BorderStyle.FixedSingle;
             info.GridColor = SystemColors.ControlLight;
             info.ScrollBars = ScrollBars.None;
-            info.TabStop = false;
+            // The table is read-only, but the project link in it must be keyboard
+            // reachable, so the grid itself participates in the tab order.
+            info.TabStop = true;
 
             DataGridViewTextBoxColumn item = new DataGridViewTextBoxColumn();
             item.HeaderText = L.T("about.itemProperty");
@@ -223,6 +233,18 @@ namespace PiWebTray
             info.ClearSelection();
             info.CurrentCell = null;
 
+            info.Enter += delegate
+            {
+                // FullRowSelect would otherwise pick the first cell after OnShown
+                // cleared CurrentCell; start on the only actionable cell instead.
+                if (info.CurrentCell == null && _projectRow >= 0 && _projectRow < info.Rows.Count)
+                    info.CurrentCell = info.Rows[_projectRow].Cells[1];
+            };
+            info.KeyDown += delegate (object sender, KeyEventArgs e)
+            {
+                if (TryHandleProjectCellKey(e))
+                    OpenUrl(Program.ProjectUrl);
+            };
             info.CellContentClick += delegate (object sender, DataGridViewCellEventArgs e)
             {
                 if (e.RowIndex == _projectRow && e.ColumnIndex == 1)
@@ -360,6 +382,20 @@ namespace PiWebTray
             }
             spans.Sort(delegate (LinkSpan a, LinkSpan b) { return a.Start.CompareTo(b.Start); });
             return spans;
+        }
+
+        // Enter/Space on the project URL activates the link and consumes the key
+        // so DataGridView does not move the selection or toggle row selection.
+        private bool TryHandleProjectCellKey(KeyEventArgs e)
+        {
+            if (e.Modifiers != Keys.None) return false;
+            if (e.KeyCode != Keys.Enter && e.KeyCode != Keys.Space) return false;
+            DataGridViewCell current = _info.CurrentCell;
+            if (current == null || current.RowIndex != _projectRow || current.ColumnIndex != 1)
+                return false;
+            e.Handled = true;
+            e.SuppressKeyPress = true;
+            return true;
         }
 
         private static void OpenUrl(string url)
